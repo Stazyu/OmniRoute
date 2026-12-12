@@ -139,7 +139,6 @@ jobs:
         env:
           TEST_SHARD: ${{ matrix.shard }}/16
           NODE_OPTIONS: --max-old-space-size=8192
-          OMNI_TEST_RETRY: "0"
         run: npm run test:unit:ci:shard
 
   publish-ghcr:
