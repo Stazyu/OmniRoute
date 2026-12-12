@@ -65,6 +65,8 @@ export function PlaygroundStudio() {
 
   const [configState, setConfigState] = useState<ConfigState>(INITIAL_CONFIG);
   const [metrics, setMetrics] = useState<StreamMetrics>(INITIAL_METRICS);
+  // API tab + Config pane flow at natural height so the outer dashboard shell scrolls.
+  const isFlowScrollTab = effectiveTab === "api";
 
   function handleTabChange(tab: StudioTab) {
     setManualTab(tab);
@@ -78,7 +80,9 @@ export function PlaygroundStudio() {
     <SegmentedTabs
       value={effectiveTab}
       onChange={(tab) => handleTabChange(tab as StudioTab)}
-      className="h-[calc(100vh-4rem)] gap-0 overflow-hidden"
+      className={
+        isFlowScrollTab ? "min-h-full gap-0 pb-6" : "h-[calc(100vh-4rem)] gap-0 overflow-hidden"
+      }
     >
       {/* Inside the fixed-height column: the studio below keeps what the title leaves. */}
       <PageHeader
@@ -101,18 +105,31 @@ export function PlaygroundStudio() {
 
       {/* Main content area: tab content + config pane */}
       {/* Below md the pane stacks under the tab content (#18071): a side column at 390 px
-          left the chat ~100 px wide. Stacked, the tab content keeps a 10rem minimum (the pane
-          shrinks and scrolls instead) and scrolls itself, since ApiTab has no height of its own. */}
-      <div className="flex flex-1 flex-col overflow-hidden md:flex-row">
+          left the chat ~100 px wide. For bounded tabs, the stacked tab content keeps a 10rem
+          minimum (the pane shrinks and scrolls instead) and scrolls itself; the API tab flows
+          with the outer dashboard scroller instead. */}
+      <div
+        className={
+          isFlowScrollTab
+            ? "flex flex-1 flex-col md:flex-row"
+            : "flex flex-1 flex-col overflow-hidden md:flex-row"
+        }
+      >
         {/* Tab content */}
-        <div className="min-h-40 flex-1 overflow-y-auto md:min-h-0 md:overflow-hidden">
+        <div
+          className={
+            isFlowScrollTab
+              ? "min-w-0 flex-1"
+              : "min-h-40 flex-1 overflow-y-auto md:min-h-0 md:overflow-hidden"
+          }
+        >
           <SegmentedPanel value="chat" className="h-full">
             <ChatTab configState={configState} onMetricsUpdate={handleMetricsUpdate} />
           </SegmentedPanel>
           <SegmentedPanel value="compare" className="h-full">
             <CompareTab configState={configState} />
           </SegmentedPanel>
-          <SegmentedPanel value="api" className="h-full">
+          <SegmentedPanel value="api" className={isFlowScrollTab ? undefined : "h-full"}>
             <ApiTab configState={configState} />
           </SegmentedPanel>
           <SegmentedPanel value="build" className="h-full">
@@ -122,7 +139,11 @@ export function PlaygroundStudio() {
 
         {/* Config pane — always visible, collapsible */}
         {/* SLOT_PRESETS and SLOT_IMPROVE are inside StudioConfigPane */}
-        <StudioConfigPane configState={configState} setConfigState={setConfigState} />
+        <StudioConfigPane
+          configState={configState}
+          setConfigState={setConfigState}
+          flowScroll={isFlowScrollTab}
+        />
       </div>
     </SegmentedTabs>
   );

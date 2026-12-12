@@ -495,10 +495,10 @@ export default function ApiTab(_props: ApiTabProps) {
 
   const emailsVisible = useEmailPrivacyStore((s) => s.emailsVisible);
 
-  // h-full: the PlaygroundStudio wrapper is md:overflow-hidden, so this tab must own its
-  // scroller or the lower half (editor + response) is clipped with no way to scroll.
+  // Flows to natural content height without an inner scroller so the outer dashboard shell
+  // owns vertical scrolling on the API tab.
   return (
-    <div className="h-full space-y-5 p-4 overflow-y-auto">
+    <div className="space-y-5 p-4">
       {/* Info Banner */}
       <Alert
         variant="info"

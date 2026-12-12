@@ -227,6 +227,51 @@ describe("PlaygroundStudio", () => {
     expect(activeTab?.textContent?.trim()).toContain("tabApi");
   });
 
+  it("removes inner scroll and height locks on API tab so the outer shell scrolls", () => {
+    const el = renderStudio();
+    const tabButtons = el.querySelectorAll("[role='tab']");
+    const chatTab = Array.from(tabButtons).find((b) => b.textContent?.includes("tabChat")) as
+      HTMLButtonElement | undefined;
+    const apiTab = Array.from(tabButtons).find((b) => b.textContent?.includes("tabApi")) as
+      HTMLButtonElement | undefined;
+
+    act(() => {
+      apiTab?.click();
+    });
+
+    const studioRoot = el.firstElementChild;
+    const studioClasses = (studioRoot?.className ?? "").split(/\s+/);
+    expect(studioClasses).toContain("min-h-full");
+    expect(studioClasses).not.toContain("overflow-hidden");
+    expect(studioClasses).not.toContain("h-[calc(100vh-4rem)]");
+
+    const aside = el.querySelector("aside");
+    const asideClasses = (aside?.className ?? "").split(/\s+/);
+    expect(asideClasses).not.toContain("overflow-y-auto");
+    expect(asideClasses).not.toContain("max-h-[45vh]");
+
+    const main = aside?.parentElement;
+    const mainClasses = (main?.className ?? "").split(/\s+/);
+    expect(mainClasses).toContain("flex-col");
+    expect(mainClasses).toContain("md:flex-row");
+    expect(mainClasses).not.toContain("overflow-hidden");
+
+    const content = main?.firstElementChild;
+    const contentClasses = (content?.className ?? "").split(/\s+/);
+    expect(contentClasses).toContain("min-w-0");
+    expect(contentClasses).toContain("flex-1");
+    expect(contentClasses).not.toContain("overflow-y-auto");
+    expect(contentClasses).not.toContain("md:overflow-hidden");
+
+    act(() => {
+      chatTab?.click();
+    });
+
+    const boundedRootClasses = (el.firstElementChild?.className ?? "").split(/\s+/);
+    expect(boundedRootClasses).toContain("overflow-hidden");
+    expect((el.querySelector("aside")?.className ?? "").split(/\s+/)).toContain("overflow-y-auto");
+  });
+
   it("switches to Compare tab and marks it active", () => {
     const el = renderStudio();
     const tabButtons = el.querySelectorAll("[role='tab']");
