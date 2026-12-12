@@ -1,0 +1,234 @@
+name: Fork CI & GHCR Publish
+
+# Fork-only pipeline (never included in upstream PRs).
+# Runs standard CI checks first, then builds and pushes the runner-base
+# linux/amd64 image to this fork's GHCR (ghcr.io/<owner>/omniroute) on push
+# or manual dispatch once all CI jobs pass.
+
+on:
+  push:
+    branches:
+      - "release/v*"
+  pull_request:
+    branches:
+      - "release/v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Override version tag (default: derived from branch, e.g. v3.8.56)"
+        type: string
+        required: false
+        default: ""
+      bundler:
+        description: "Next.js bundler for Docker build"
+        type: choice
+        options:
+          - webpack
+          - turbopack
+        default: webpack
+
+concurrency:
+  group: fork-ci-ghcr-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  OMNIROUTE_SKIP_SYSTEM_TRUST: "1"
+  CI_NODE_VERSION: "24"
+  JWT_SECRET: ci-fork-secret-with-sufficient-length-for-validation
+  API_KEY_SECRET: ci-fork-api-key-secret-long
+  DISABLE_SQLITE_AUTO_BACKUP: "true"
+  OMNIROUTE_GATE_MODE: "pr"
+
+jobs:
+  lint-typecheck:
+    name: Lint & Typecheck
+    if: github.repository != 'cheaper-inference/OmniRoute'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          package-manager-cache: false
+          node-version: ${{ env.CI_NODE_VERSION }}
+
+      - uses: ./.github/actions/npm-ci-retry
+        with:
+          cache: "true"
+          install-scripts-profile: ci-bun-gates
+
+      - name: Restore ESLint cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6
+        with:
+          path: .eslintcache
+          key: eslint-fork-${{ runner.os }}-${{ hashFiles('eslint.config.mjs', 'eslint.complexity-ratchets.config.mjs', 'config/quality/eslint-suppressions.json', 'package-lock.json') }}
+
+      - name: Check Node runtime
+        run: npm run check:node-runtime
+
+      - name: ESLint
+        env:
+          NODE_OPTIONS: --max-old-space-size=8192
+        run: npm run lint -- --pass-on-unpruned-suppressions --max-warnings 0 --concurrency 4
+
+      - name: Typecheck core
+        run: npm run typecheck:core
+
+      - name: Typecheck open-sse
+        run: npm run check:open-sse-typecheck
+
+  test-vitest:
+    name: Vitest
+    if: github.repository != 'cheaper-inference/OmniRoute'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          package-manager-cache: false
+          node-version: ${{ env.CI_NODE_VERSION }}
+
+      - uses: ./.github/actions/npm-ci-retry
+        with:
+          cache: "true"
+          install-scripts-profile: ci-bun-gates
+
+      - name: Vitest (MCP / core)
+        run: npm run test:vitest
+
+      - name: Vitest (UI)
+        run: npm run test:vitest:ui
+
+  test-unit:
+    name: Unit Tests (${{ matrix.shard }}/16)
+    if: github.repository != 'cheaper-inference/OmniRoute'
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          package-manager-cache: false
+          node-version: ${{ env.CI_NODE_VERSION }}
+
+      - uses: ./.github/actions/prepare-unit-storage
+        with:
+          cache: "true"
+
+      - name: Run unit test shard
+        env:
+          TEST_SHARD: ${{ matrix.shard }}/16
+          NODE_OPTIONS: --max-old-space-size=8192
+          OMNI_TEST_RETRY: "0"
+        run: npm run test:unit:ci:shard
+
+  publish-ghcr:
+    name: Build and Push GHCR (runner-base)
+    needs: [lint-typecheck, test-vitest, test-unit]
+    if: github.repository != 'cheaper-inference/OmniRoute' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+
+      - name: Resolve image metadata
+        id: meta
+        env:
+          REPO: ${{ github.repository }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+          INPUT_BUNDLER: ${{ inputs.bundler }}
+        run: |
+          set -euo pipefail
+          image="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          elif [[ "$REF_NAME" == release/* ]]; then
+            tag="${REF_NAME#release/}"
+          else
+            tag="$(printf '%s' "$REF_NAME" | tr '/' '-')"
+          fi
+          if ! [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
+            echo "::error::Invalid Docker tag: $tag" >&2
+            exit 1
+          fi
+          bundler="${INPUT_BUNDLER:-webpack}"
+          short_sha="$(git rev-parse --short=12 HEAD)"
+          printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
+          printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'bundler=%s\n' "$bundler" >> "$GITHUB_OUTPUT"
+          printf 'short_sha=%s\n' "$short_sha" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4
+
+      - name: Login to GitHub Container Registry
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
+        with:
+          context: .
+          file: Dockerfile
+          target: runner-base
+          platforms: linux/amd64
+          push: true
+          build-args: |
+            OMNIROUTE_USE_TURBOPACK=${{ steps.meta.outputs.bundler == 'turbopack' && '1' || '0' }}
+            OMNIROUTE_BUILD_MEMORY_MB=12288
+            OMNIROUTE_BUILD_WORKERS=2
+          tags: |
+            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
+            ${{ steps.meta.outputs.image }}:latest
+            ${{ steps.meta.outputs.image }}:sha-${{ steps.meta.outputs.short_sha }}
+          cache-from: type=gha,scope=fork-ghcr-runner-base-amd64
+          cache-to: type=gha,mode=max,scope=fork-ghcr-runner-base-amd64
+
+      - name: Write summary
+        env:
+          IMAGE: ${{ steps.meta.outputs.image }}
+          TAG: ${{ steps.meta.outputs.tag }}
+          SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+        run: |
+          {
+            printf '### Fork GHCR Image Published\n\n'
+            printf -- '- Version tag: `%s:%s`\n' "$IMAGE" "$TAG"
+            printf -- '- Latest tag: `%s:latest`\n' "$IMAGE"
+            printf -- '- Immutable tag: `%s:sha-%s`\n' "$IMAGE" "$SHORT_SHA"
+            printf -- '- Target: `runner-base` (`linux/amd64`)\n\n'
+            printf '```bash\n'
+            printf 'docker pull %s:%s\n' "$IMAGE" "$TAG"
+            printf 'docker pull %s:latest\n' "$IMAGE"
+            printf '```\n'
+          } >> "$GITHUB_STEP_SUMMARY"
