@@ -5,24 +5,21 @@ name: Fork CI & GHCR Publish
 # linux/amd64 image to this fork's GHCR (ghcr.io/<owner>/omniroute) on push
 # or manual dispatch once all CI jobs pass.
 #
-# Branches: `release/v*` is the stable line; `next` is the integration line
-# (upstream release + local patches not merged upstream yet). Both publish, and
-# `latest` follows `next` so `docker pull omniroute:latest` always means the
-# newest build. Release tags stay immutable (`sha-<12>`).
+# Scope: only the `next` branch. It is the integration line (upstream release +
+# local patches not merged upstream yet), so it is the only branch this fork
+# builds and tests here. Release branches stay upstream-clean and never publish.
 
 on:
   push:
     branches:
-      - "release/v*"
       - "next"
   pull_request:
     branches:
-      - "release/v*"
       - "next"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Override version tag (default: derived from branch, e.g. v3.8.56 or next)"
+        description: "Override image tag (default: the branch name, i.e. next)"
         type: string
         required: false
         default: ""
@@ -174,28 +171,17 @@ jobs:
         run: |
           set -euo pipefail
           image="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
-          if [ -n "$INPUT_TAG" ]; then
-            tag="$INPUT_TAG"
-          elif [[ "$REF_NAME" == release/* ]]; then
-            tag="${REF_NAME#release/}"
-          else
-            tag="$(printf '%s' "$REF_NAME" | tr '/' '-')"
-          fi
+          # Only `next` triggers this workflow, so the branch name IS the tag.
+          tag="${INPUT_TAG:-$REF_NAME}"
           if ! [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
             echo "::error::Invalid Docker tag: $tag" >&2
             exit 1
           fi
           bundler="${INPUT_BUNDLER:-webpack}"
-          if [[ "$REF_NAME" == next ]]; then
-            latest="true"
-          else
-            latest="false"
-          fi
           short_sha="$(git rev-parse --short=12 HEAD)"
           printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
           printf 'bundler=%s\n' "$bundler" >> "$GITHUB_OUTPUT"
-          printf 'latest=%s\n' "$latest" >> "$GITHUB_OUTPUT"
           printf 'short_sha=%s\n' "$short_sha" >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
@@ -222,7 +208,7 @@ jobs:
             OMNIROUTE_BUILD_WORKERS=2
           tags: |
             ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
-            ${{ steps.meta.outputs.latest == 'true' && format('{0}:latest', steps.meta.outputs.image) || '' }}
+            ${{ steps.meta.outputs.image }}:latest
             ${{ steps.meta.outputs.image }}:sha-${{ steps.meta.outputs.short_sha }}
           cache-from: type=gha,scope=fork-ghcr-runner-base-amd64
           cache-to: type=gha,mode=max,scope=fork-ghcr-runner-base-amd64
@@ -231,23 +217,16 @@ jobs:
         env:
           IMAGE: ${{ steps.meta.outputs.image }}
           TAG: ${{ steps.meta.outputs.tag }}
-          LATEST: ${{ steps.meta.outputs.latest }}
           SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
         run: |
           {
             printf '### Fork GHCR Image Published\n\n'
             printf -- '- Version tag: `%s:%s`\n' "$IMAGE" "$TAG"
-            if [ "$LATEST" = "true" ]; then
-              printf -- '- Latest tag: `%s:latest` (moved by this build)\n' "$IMAGE"
-            else
-              printf -- '- Latest tag: not updated (only `next` moves `latest`)\n'
-            fi
+            printf -- '- Latest tag: `%s:latest`\n' "$IMAGE"
             printf -- '- Immutable tag: `%s:sha-%s`\n' "$IMAGE" "$SHORT_SHA"
             printf -- '- Target: `runner-base` (`linux/amd64`)\n\n'
             printf '```bash\n'
             printf 'docker pull %s:%s\n' "$IMAGE" "$TAG"
-            if [ "$LATEST" = "true" ]; then
-              printf 'docker pull %s:latest\n' "$IMAGE"
-            fi
+            printf 'docker pull %s:latest\n' "$IMAGE"
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
