@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Override image tag (default: the branch name, i.e. next)"
+        description: "Override image tag (default: sanitized branch name, e.g. next or fix-foo)"
         type: string
         required: false
         default: ""
@@ -148,13 +148,10 @@ jobs:
   publish-ghcr:
     name: Build and Push GHCR (runner-base)
     needs: [lint-typecheck, test-vitest, test-unit]
-    # Same-repository pull requests get a throwaway `pr-<N>` image for manual
-    # testing. Fork PRs never reach this job: their GITHUB_TOKEN is read-only,
-    # so `packages: write` would fail the push anyway.
-    if: |
-      github.repository != 'cheaper-inference/OmniRoute' &&
-      (github.event_name != 'pull_request' ||
-       github.event.pull_request.head.repo.full_name == github.repository)
+    # Run automatically on pushes to `next` and on demand via `workflow_dispatch`
+    # for any branch (PRs only run CI; trigger `workflow_dispatch` on the PR
+    # branch when a container image is needed for manual testing).
+    if: github.repository != 'cheaper-inference/OmniRoute' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
     permissions:
@@ -172,38 +169,38 @@ jobs:
         env:
           REPO: ${{ github.repository }}
           REF_NAME: ${{ github.ref_name }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           INPUT_TAG: ${{ inputs.tag }}
           INPUT_BUNDLER: ${{ inputs.bundler }}
         run: |
           set -euo pipefail
           image="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
-          # Pull requests: the head commit is the real artifact, and `ref_name`
-          # is `<N>/merge`. Push a `pr-<N>` tag instead and never touch
-          # `next`/`latest`, so an unmerged PR cannot overwrite the image the
-          # fork actually runs.
-          if [ -n "$PR_NUMBER" ]; then
-            tag="pr-${PR_NUMBER}"
-            short_sha="$(printf '%s' "$PR_HEAD_SHA" | cut -c1-12)"
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
           else
-            # Only `next` triggers this workflow, so the branch name IS the tag.
-            tag="${INPUT_TAG:-$REF_NAME}"
-            short_sha="$(git rev-parse --short=12 HEAD)"
+            # Sanitize branch names (e.g. `fix/foo` -> `fix-foo`) into a valid Docker tag.
+            tag="$(printf '%s' "$REF_NAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^[.-]+//; s/-+$//' | cut -c1-128)"
           fi
           if ! [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
             echo "::error::Invalid Docker tag: $tag" >&2
             exit 1
           fi
           bundler="${INPUT_BUNDLER:-webpack}"
+          short_sha="$(git rev-parse --short=12 HEAD)"
+          # Only move `latest` for standard `next` builds (never for feature branches
+          # or custom override tags dispatched manually).
+          publish_latest="false"
+          if [ "$REF_NAME" = "next" ] && [ "$tag" = "next" ]; then
+            publish_latest="true"
+          fi
           tags="${image}:${tag}"
           tags="${tags}"$'\n'"${image}:sha-${short_sha}"
-          if [ -z "$PR_NUMBER" ]; then
+          if [ "$publish_latest" = "true" ]; then
             tags="${tags}"$'\n'"${image}:latest"
           fi
           printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
           printf 'tags<<EOF\n%s\nEOF\n' "$tags" >> "$GITHUB_OUTPUT"
+          printf 'publish_latest=%s\n' "$publish_latest" >> "$GITHUB_OUTPUT"
           printf 'bundler=%s\n' "$bundler" >> "$GITHUB_OUTPUT"
           printf 'short_sha=%s\n' "$short_sha" >> "$GITHUB_OUTPUT"
 
@@ -238,15 +235,16 @@ jobs:
           IMAGE: ${{ steps.meta.outputs.image }}
           TAG: ${{ steps.meta.outputs.tag }}
           SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PUBLISH_LATEST: ${{ steps.meta.outputs.publish_latest }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           {
             printf '### Fork GHCR Image Published\n\n'
             printf -- '- Image: `%s:%s`\n' "$IMAGE" "$TAG"
-            if [ -z "$PR_NUMBER" ]; then
+            if [ "$PUBLISH_LATEST" = "true" ]; then
               printf -- '- Latest tag: `%s:latest`\n' "$IMAGE"
             else
-              printf -- '- PR build of #%s: `latest` is intentionally not moved\n' "$PR_NUMBER"
+              printf -- '- Latest tag: not moved (manual/non-default build from `%s`)\n' "$REF_NAME"
             fi
             printf -- '- Immutable tag: `%s:sha-%s`\n' "$IMAGE" "$SHORT_SHA"
             printf -- '- Target: `runner-base` (`linux/amd64`)\n\n'
