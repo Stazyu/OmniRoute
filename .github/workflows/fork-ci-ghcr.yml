@@ -203,7 +203,7 @@ jobs:
           fi
           printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
-          printf 'tags=%s\n' "$tags" >> "$GITHUB_OUTPUT"
+          printf 'tags<<EOF\n%s\nEOF\n' "$tags" >> "$GITHUB_OUTPUT"
           printf 'bundler=%s\n' "$bundler" >> "$GITHUB_OUTPUT"
           printf 'short_sha=%s\n' "$short_sha" >> "$GITHUB_OUTPUT"
 
