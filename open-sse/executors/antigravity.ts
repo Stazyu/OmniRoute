@@ -92,6 +92,7 @@ import {
   getAntigravityClientProfile,
   resolveAntigravityClientVersion,
 } from "../services/antigravityClientProfile.ts";
+import { createAntigravityCliFetch } from "../utils/antigravityGoFetch.ts";
 import {
   buildAntigravityEnvelopeIdentity,
   getAntigravityEnvelopeUserAgent,
@@ -912,10 +913,11 @@ export class AntigravityExecutor extends BaseExecutor {
     // here — the helper memoizes per access-token, so this is a one-time round-trip.
     let requiresManualProject = false;
     if (!projectId && credentials?.accessToken) {
+      const clientProfile = getAntigravityClientProfile(credentials);
       const discovered = await ensureAntigravityProjectAssigned(
         credentials.accessToken,
-        fetch,
-        getAntigravityClientProfile(credentials),
+        createAntigravityCliFetch(clientProfile, { provider: this.provider }),
+        clientProfile,
         signal
       );
       if (discovered && discovered !== ANTIGRAVITY_REQUIRES_MANUAL_PROJECT) {
@@ -1173,29 +1175,20 @@ export class AntigravityExecutor extends BaseExecutor {
       if (this.config.clientId) bodyParams.client_id = this.config.clientId;
       if (this.config.clientSecret) bodyParams.client_secret = this.config.clientSecret;
 
-      const response = await fetch(OAUTH_ENDPOINTS.google.token, {
+      const clientProfile = getAntigravityClientProfile(credentials);
+      const cliFetch = createAntigravityCliFetch(clientProfile, { provider: this.provider });
+      const response = await cliFetch(OAUTH_ENDPOINTS.google.token, {
         method: "POST",
         headers: {
           "Content-Type": "application/x-www-form-urlencoded",
           Accept: "application/json",
-          "User-Agent": getAntigravityOAuthUserAgent(getAntigravityClientProfile(credentials)),
+          "User-Agent": getAntigravityOAuthUserAgent(clientProfile),
         },
         body: new URLSearchParams(bodyParams),
       });
 
-      if (!response.ok) {
-        // Detect unrecoverable token (invalid_grant = revoked / expired refresh token)
-        try {
-          const errorBody = (await response.json()) as Record<string, unknown>;
-          if (errorBody.error === "invalid_grant") {
-            log?.error?.("TOKEN", "Antigravity refresh token revoked. Re-authentication required.");
-            return { error: "unrecoverable_refresh_error" } as unknown as AntigravityCredentials;
-          }
-        } catch {
-          // not JSON — fall through
-        }
-        return null;
-      }
+      const failure = await this.refreshFailureVerdict(response, log);
+      if (failure !== undefined) return failure;
 
       const tokens = (await response.json()) as Record<string, unknown>;
       log?.info?.("TOKEN", "Antigravity refreshed");
@@ -1214,8 +1207,8 @@ export class AntigravityExecutor extends BaseExecutor {
         try {
           const discovered = await ensureAntigravityProjectAssigned(
             newAccessToken,
-            fetch,
-            getAntigravityClientProfile(credentials),
+            cliFetch,
+            clientProfile,
             AbortSignal.timeout(8_000)
           );
           if (discovered && discovered !== ANTIGRAVITY_REQUIRES_MANUAL_PROJECT) {
@@ -1494,6 +1487,22 @@ export class AntigravityExecutor extends BaseExecutor {
    * Off the happy path entirely: a model with no chain, or whose first id is not a 400, makes
    * exactly the same single call as before (zero extra upstream requests).
    */
+  /** `undefined` while the response is usable; otherwise the refresh verdict to return. */
+  private async refreshFailureVerdict(response: Response, log?: ExecutorLog | null) {
+    if (response.ok) return undefined;
+    // Detect unrecoverable token (invalid_grant = revoked / expired refresh token)
+    try {
+      const errorBody = (await response.json()) as Record<string, unknown>;
+      if (errorBody.error === "invalid_grant") {
+        log?.error?.("TOKEN", "Antigravity refresh token revoked. Re-authentication required.");
+        return { error: "unrecoverable_refresh_error" } as unknown as AntigravityCredentials;
+      }
+    } catch {
+      // not JSON — fall through to the generic null verdict
+    }
+    return null;
+  }
+
   /** ACP turn: the CLI signs and sends it, OmniRoute only relays (see agyCliExecutor.ts). */
   private async executeAcpTurn(input: AntigravityExecuteInput) {
     const { response, url } = await executeViaAgyCli({
@@ -1515,30 +1524,37 @@ export class AntigravityExecutor extends BaseExecutor {
   }
 
   async execute(input: AntigravityExecuteInput) {
-    // The ACP transport is a distinct provider; HTTP is unchanged for every
-    // connection that does not use it.
-    if (resolveAgyTransport(input.credentials, process.env, this.getProvider()) === "acp") {
-      return this.executeAcpTurn(input);
-    }
+    return resolveAgyTransport(input.credentials, process.env, this.getProvider()) === "acp"
+      ? this.executeAcpTurn(input)
+      : this.executeHttp(this.preferCliForHydrogen(input));
+  }
 
-    // The Cloud Code IDE catalog can omit Gemini 4 coding tiers even when the
-    // account offers them in the native app/CLI. Select the CLI transport for
-    // Hydrogen only, without mutating the stored account or probing another ID.
+  /**
+   * The Cloud Code IDE catalog can omit Gemini 4 coding tiers even when the account offers them
+   * in the native app/CLI. Select the CLI transport for Hydrogen only, without mutating the
+   * stored account or probing another ID.
+   */
+  private preferCliForHydrogen(input: AntigravityExecuteInput) {
     if (
-      /^(?:antigravity\/|agy\/)?gemini-4-hydrogen(?:-(?:low|medium|high|xhigh))?$/.test(input.model)
+      !/^(?:antigravity\/|agy\/)?gemini-4-hydrogen(?:-(?:low|medium|high|xhigh))?$/.test(
+        input.model
+      )
     ) {
-      input = {
-        ...input,
-        credentials: {
-          ...input.credentials,
-          providerSpecificData: {
-            ...input.credentials.providerSpecificData,
-            clientProfile: "cli",
-          },
-        },
-      };
+      return input;
     }
+    return {
+      ...input,
+      credentials: {
+        ...input.credentials,
+        providerSpecificData: {
+          ...input.credentials.providerSpecificData,
+          clientProfile: "cli",
+        },
+      },
+    };
+  }
 
+  private async executeHttp(input: AntigravityExecuteInput) {
     const physicalSendCounter: AntigravityPhysicalSendCounter = { value: 0 };
     await resolveAntigravityClientVersion(getAntigravityClientProfile(input.credentials));
 
