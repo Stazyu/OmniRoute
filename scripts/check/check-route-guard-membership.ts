@@ -277,6 +277,9 @@ export const KNOWN_TRANSITIVE_SPAWN_SINKS: Record<string, string> = {
   "open-sse/executors/devin-cli-agentic.ts": `${G09_BASELINE} (child_process)`,
   "open-sse/executors/devin-cli.ts": `${G09_BASELINE} (child_process)`,
   "open-sse/executors/zcodeProtocol.ts": `${G09_BASELINE} (child_process)`,
+  "open-sse/handlers/imageGeneration/providers/agyCliImage.ts":
+    "G-09: opt-in `agy-acp` CLI image generation (spawns the operator's own agy CLI, gated to localhost/private LAN at call site). " +
+    "Same freeze rationale as open-sse/handlers/imageGeneration/providers/cursorAgentImage.ts and open-sse/services/agyCliAcp.ts (#22461).",
   "open-sse/handlers/imageGeneration/providers/cursorAgentImage.ts": `${G09_BASELINE} (child_process)`,
   "open-sse/lib/deepseek-pow.ts": `${G09_BASELINE} (worker_threads)`,
   "open-sse/services/adobeFireflyBrowserLogin.ts": `${G09_BASELINE} (child_process)`,
