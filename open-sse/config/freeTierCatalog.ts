@@ -59,6 +59,7 @@ export const FREE_TIER_BUDGETS: Record<string, number> = {
  * non-personal use. Source: ToS attention table in docs/reference/FREE_TIERS.md.
  */
 export const FREE_TIER_TOS: Record<string, TosVerdict> = {
+  opencode: "avoid",
   // https://cheapllm.shop/terms (2026-11-27): free inference cannot be shared through a router.
   "cheapllm-shop": "avoid",
   // https://www.neosantara.xyz/en/terms (2026-12-04): the service includes the API and bars automated access.

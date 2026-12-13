@@ -8,6 +8,7 @@
         "scripts/build/backendOnlyPages.mjs",
         "scripts/build/betterSqlitePrebuildTarget.mjs",
         "scripts/build/build-next-isolated.mjs",
+        "scripts/build/build-opencode-go-tls.mjs",
         "scripts/build/build-tproxy-native.mjs",
         "scripts/build/buildToolRunner.mjs",
         "scripts/build/colocate-standalone.mjs",

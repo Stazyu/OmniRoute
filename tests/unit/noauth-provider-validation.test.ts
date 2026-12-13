@@ -35,11 +35,11 @@ test("kimi-coding-apikey still has specialized executor", () => {
 });
 
 test("provider proxy controls use a centralized no-auth capability allowlist", () => {
-  // The allowlist's only member, the keyless OpenCode provider, was removed
-  // (docs/reference/REMOVED_PROVIDERS.md): no current no-auth provider qualifies.
-  assert.equal(supportsNoAuthProviderProxy("opencode"), false);
+  // OpenCode Free (`opencode`) is the allowlisted no-auth provider supporting
+  // outbound proxy overrides; all other no-auth providers remain disallowed.
+  assert.equal(supportsNoAuthProviderProxy("opencode"), true);
 
   for (const providerId of Object.keys(NOAUTH_PROVIDERS)) {
-    assert.equal(supportsNoAuthProviderProxy(providerId), false, providerId);
+    assert.equal(supportsNoAuthProviderProxy(providerId), providerId === "opencode", providerId);
   }
 });

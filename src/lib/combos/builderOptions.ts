@@ -870,9 +870,11 @@ export async function getComboBuilderOptions(): Promise<ComboBuilderOptionsPaylo
     // must route under their alias (e.g. "of/model"), not their raw internal database node id
     // (e.g. "openai-compatible-chat-<uuid>/model").
     const routingPrefix =
-      providerVisual.source === "provider-node" && providerVisual.alias
+      providerId === "opencode"
         ? providerVisual.alias
-        : providerId;
+        : providerVisual.source === "provider-node" && providerVisual.alias
+          ? providerVisual.alias
+          : providerId;
     rewriteQualifiedModelPrefix(modelMap, providerId, routingPrefix);
 
     const normalizedConnections =

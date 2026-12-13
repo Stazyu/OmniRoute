@@ -711,7 +711,7 @@ async function resolveModelByProviderInference(modelId: string, extendedContext:
   if (modelId === "big-pickle" || modelId.endsWith("-free")) {
     const candidates = MODEL_TO_PROVIDERS.get(modelId) || [];
     const activeOpencodeCandidate = candidates.find(
-      (p) => p === "opencode-zen" && activeProviders?.has(p)
+      (p) => (p === "opencode" || p === "opencode-zen") && activeProviders?.has(p)
     );
     if (activeOpencodeCandidate) {
       return { provider: activeOpencodeCandidate, model: modelId, extendedContext };

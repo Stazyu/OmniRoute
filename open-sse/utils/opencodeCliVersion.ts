@@ -31,6 +31,9 @@ export const OPENCODE_CLI_VERSION_FALLBACK = "1.18.31";
  */
 export const OPENCODE_CLI_V2_VERSION_FALLBACK = "2.0.26";
 
+/** Default CLI version pinned for the 9routerx keyless OpenCode Free (`opencode`/`oc`) lane. */
+export const OPENCODE_FREE_V2_CLI_VERSION = "2.5.1";
+
 export const OPENCODE_CLI_VERSION_TTL_MS = 6 * 60 * 60 * 1000;
 
 const FETCH_TIMEOUT_MS = 5_000;

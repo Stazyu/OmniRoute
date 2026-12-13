@@ -14,11 +14,8 @@
 
 import type { ResolvedComboTarget } from "./types.ts";
 
-/**
- * Providers whose `providerSpecificData.fingerprints` array should be expanded.
- * Empty since the keyless OpenCode provider (its last member) was removed.
- */
-const FINGERPRINT_PROVIDERS: ReadonlySet<string> = new Set<string>();
+/** Providers whose `providerSpecificData.fingerprints` array should be expanded. */
+const FINGERPRINT_PROVIDERS: ReadonlySet<string> = new Set(["opencode"]);
 
 /** Separator the combo builder UI uses to encode an account pin (#6087). */
 const FP_PIN_SEPARATOR = "|fp|";

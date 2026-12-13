@@ -150,8 +150,8 @@ export const MODELS_DEV_PROVIDER_MAP: Record<string, string[]> = {
   kilo: ["kilocode", "kc", "kilo-gateway"],
   kilocode: ["kilocode", "kc", "kilo-gateway"],
   "kimi-for-coding": ["kimi-coding", "kmc", "kimi-coding-apikey", "kmca"],
-  // The `opencode` models.dev entry is OpenCode Zen.
-  opencode: ["opencode-zen"],
+  // Map OpenCode models.dev entries to both OpenCode Free and OpenCode Zen.
+  opencode: ["opencode", "opencode-zen"],
   "opencode-go": ["opencode-go", "opencode-zen"],
   // Additional providers that may overlap with OmniRoute
   alibaba: ["ali", "alibaba"],

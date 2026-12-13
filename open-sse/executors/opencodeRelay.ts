@@ -4,19 +4,33 @@
  * relay is told and how its egress is attributed. With no relay configured the request is
  * sent and attributed as if this module did not exist.
  */
-import { FREE_TIER_INFERENCE_BASE_URL, freeTierRelayUrl } from "./opencodeFreeTierContract.ts";
+import {
+  FREE_TIER_INFERENCE_BASE_URL,
+  FREE_TIER_MESSAGES_INFERENCE_BASE_URL,
+  FREE_TIER_V2_INFERENCE_BASE_URL,
+  freeTierRelayUrl,
+} from "./opencodeFreeTierContract.ts";
 import { resolveProxyForRequest } from "../utils/proxyFetch.ts";
 
+/** Upstream free-tier base URL for the given wire format and v2 lane toggle. */
+export function freeTierUpstreamBase(requestFormat?: string | null, v2Lane = false): string {
+  if (!v2Lane) return FREE_TIER_INFERENCE_BASE_URL;
+  return requestFormat === "claude"
+    ? FREE_TIER_MESSAGES_INFERENCE_BASE_URL
+    : FREE_TIER_V2_INFERENCE_BASE_URL;
+}
+
 /**
- * Base URL of a gated free-tier request. The upstream answers 429 to any HTTP client but
- * Bun's fetch, so with a relay configured the base is the relay origin plus the inference
- * path; the relay keeps the path and forwards it to https://opencode.ai. A path configured on
- * the relay URL is ignored, otherwise it would prefix the upstream path.
+ * Base URL of a gated free-tier request. On the 9routerx v2 lane, Chat and
+ * Responses travel under `/inference/openai/v1` while Claude Messages stays on
+ * `/inference/v1`. When a Bun relay is configured, the relay origin fronts the
+ * chosen path.
  */
-export function freeTierDispatchBase(): string {
+export function freeTierDispatchBase(requestFormat?: string | null, v2Lane = false): string {
+  const upstream = freeTierUpstreamBase(requestFormat, v2Lane);
   const relay = freeTierRelayUrl();
-  if (!relay) return FREE_TIER_INFERENCE_BASE_URL;
-  return `${new URL(relay).origin}${new URL(FREE_TIER_INFERENCE_BASE_URL).pathname}`;
+  if (!relay) return upstream;
+  return `${new URL(relay).origin}${new URL(upstream).pathname}`;
 }
 
 /**

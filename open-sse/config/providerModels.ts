@@ -259,6 +259,7 @@ export function findModelName(aliasOrId: string, modelId: string): string {
 // and version-agnostic so a newly published Muse Spark model is routed correctly
 // before the static catalog is refreshed.
 const OPENCODE_MUSE_SPARK_ALIASES = new Set([
+  "oc",
   "opencode-zen",
   "opencode-go",
   // Short aliases that do not normalize via PROVIDER_ID_TO_ALIAS (#12687).
@@ -267,7 +268,7 @@ const OPENCODE_MUSE_SPARK_ALIASES = new Set([
 ]);
 const MUSE_SPARK_MODEL_PATTERN = /^muse-spark(?:-|$)/i;
 
-const OPENCODE_MODEL_PREFIXES = ["opencode/", "opencode-zen/", "opencode-go/"] as const;
+const OPENCODE_MODEL_PREFIXES = ["opencode/", "oc/", "opencode-zen/", "opencode-go/"] as const;
 
 /**
  * OpenCode Zen's Responses endpoint accepts the upstream model id only. The

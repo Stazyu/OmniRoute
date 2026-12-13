@@ -947,6 +947,17 @@ function getResolvedSyncedModelVision(
     : null;
 }
 
+function getRegistryModelForResolved(
+  resolved: { provider: string | null; rawProvider: string | null },
+  modelId: string | null
+) {
+  if (resolved.rawProvider && resolved.rawProvider !== resolved.provider) {
+    const rawMatch = getRegistryModel(resolved.rawProvider, modelId);
+    if (rawMatch) return rawMatch;
+  }
+  return getRegistryModel(resolved.provider, modelId);
+}
+
 export function getExplicitModelOutputCap(
   input: CapabilityInput,
   snapshot?: ModelCapabilityResolutionSnapshot | null
@@ -965,7 +976,7 @@ export function getExplicitModelOutputCap(
   );
   if (synced && typeof synced.limit_output === "number") return synced.limit_output;
 
-  const registryModel = getRegistryModel(resolved.provider, resolved.model);
+  const registryModel = getRegistryModelForResolved(resolved, resolved.model);
   if (typeof registryModel?.maxOutputTokens === "number") return registryModel.maxOutputTokens;
 
   const spec = getStaticSpec(resolved.model, resolved.rawModel);
@@ -995,7 +1006,7 @@ export function getResolvedModelCapabilities(
   const usePersistedOverrides = options?.persistedOverrides !== false;
   const resolved = resolveCapabilityInput(input);
   let spec = getStaticSpec(resolved.model, resolved.rawModel);
-  let registryModel = getRegistryModel(resolved.provider, resolved.model);
+  let registryModel = getRegistryModelForResolved(resolved, resolved.model);
   let synced = getSyncedCapabilityForResolved(
     resolved.provider,
     resolved.model,
@@ -1018,7 +1029,7 @@ export function getResolvedModelCapabilities(
     if (baseModelId && baseModelId !== resolved.model) {
       effortBaseModelId = baseModelId;
       spec = getStaticSpec(baseModelId, resolved.rawModel);
-      registryModel = getRegistryModel(resolved.provider, baseModelId);
+      registryModel = getRegistryModelForResolved(resolved, baseModelId);
       synced = getSyncedCapabilityForResolved(
         resolved.provider,
         baseModelId,

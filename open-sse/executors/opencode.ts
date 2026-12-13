@@ -6,7 +6,17 @@ import {
 } from "./base.ts";
 import { PROVIDERS } from "../config/constants.ts";
 import { dropInjectedToolCalls } from "./opencodeInjectedToolFilter.ts";
+import { applyOpencodeExecuteBridge } from "./opencodeExecuteBridge.ts";
+import {
+  maybeRetryOpencodeRefusalDirect,
+  maybeRotateOpencodeFreeSession,
+} from "./opencodeSessionRetry.ts";
 import { applyRelayHeaders, freeTierDispatchBase, relayEgressUrl } from "./opencodeRelay.ts";
+import { opencodeGoFetch } from "../utils/opencodeGoFetch.ts";
+import {
+  resolveOpencodeStableSessionKey,
+  stableOpencodeSessionId,
+} from "../utils/opencodeStableSession.ts";
 import { getModelTargetFormat, stripOpencodeModelPrefix } from "../config/providerModels.ts";
 import {
   injectReasoningContentForThinkingModel,
@@ -68,6 +78,7 @@ import {
   credentialBaseUrlOverride,
   isGatedFreeTierRequest,
   isGoGeminiWire,
+  isOpencodeV2FreeTierLane,
   isPremiumOpencodeModel,
   noteFreeTierOutcome,
   opencodeEndpointUrl,
@@ -370,6 +381,19 @@ export class OpencodeExecutor extends BaseExecutor {
   private _surface = (credentials?: ProviderCredentials | null) =>
     surfaceForBaseUrls(credentials?.providerSpecificData?.baseUrl, this.config?.baseUrl);
 
+  protected override dispatchRequest(
+    url: string,
+    init: RequestInit,
+    credentials: ProviderCredentials
+  ): Promise<Response> {
+    if (!currentRequestContext()?.gatedFreeTier) {
+      return super.dispatchRequest(url, init, credentials);
+    }
+    return opencodeGoFetch(url, init, {
+      fallbackFetch: (u, i) => super.dispatchRequest(String(u), i ?? {}, credentials),
+    });
+  }
+
   /** Free-tier retry context: the request-scoped contract state the retry helper needs. */
   private freeTierRetryCtx(input: ExecuteInput) {
     // #14148 moved the contract attempt off the executor: it is keyed by the
@@ -509,6 +533,19 @@ export class OpencodeExecutor extends BaseExecutor {
     }
   }
 
+  private applyExecuteBridgeToResult(
+    result: ExecutorExecuteResult,
+    attempt: ReturnType<typeof attemptFor>
+  ): ExecutorExecuteResult {
+    if (!attempt?.v2Harness) return result;
+    if (result instanceof Response) {
+      return applyOpencodeExecuteBridge(result, this._requestFormat);
+    }
+    if (!("response" in result) || !result.response) return result;
+    const bridged = applyOpencodeExecuteBridge(result.response, this._requestFormat);
+    return bridged === result.response ? result : { ...result, response: bridged };
+  }
+
   /**
    * Hand a JSON caller a JSON body even though the free-tier contract forced the upstream
    * request to stream. A streaming caller, a refusal and an already-JSON body pass through.
@@ -518,13 +555,15 @@ export class OpencodeExecutor extends BaseExecutor {
     result: ExecutorExecuteResult
   ): ExecutorExecuteResult {
     this.noteForcedStreamOutcome(input, result);
-    result = dropInjectedToolCalls(result, attemptFor(input.body)?.injectedToolNames);
+    const attempt = attemptFor(input.body);
+    result = this.applyExecuteBridgeToResult(result, attempt);
+    result = dropInjectedToolCalls(result, attempt?.injectedToolNames);
     if (input.stream) return result;
     if (!(result instanceof Response)) {
       if (!("response" in result) || !result.response) return result;
     }
     // Non-null exactly when the contract applied: stands in for the old surface/model guard.
-    const model = attemptFor(input.body)?.model;
+    const model = attempt?.model;
     if (!model) return result;
     if (result instanceof Response) {
       const rebuilt = rebuildJsonFromForcedStream(result, this._requestFormat, model);
@@ -787,13 +826,41 @@ export class OpencodeExecutor extends BaseExecutor {
         // ambient proxy stand instead of clobbering it with the direct sentinel.
         const dispatch = (effInput: ExecuteInput) =>
           super.execute(effInput) as Promise<HttpExecuteResult>;
-        const single = (await guardStall(
-          await (hasAmbientProxyContext()
-            ? dispatchWithMuseSparkMaxFallback(input, dispatch, parseEffortLevel)
-            : runWithDirectFetchContext(() =>
-                dispatchWithMuseSparkMaxFallback(input, dispatch, parseEffortLevel)
-              ))
-        )) as HttpExecuteResult;
+        const dispatchSingle = async (effInput: ExecuteInput): Promise<HttpExecuteResult> =>
+          (await guardStall(
+            await (hasAmbientProxyContext()
+              ? dispatchWithMuseSparkMaxFallback(effInput, dispatch, parseEffortLevel)
+              : runWithDirectFetchContext(() =>
+                  dispatchWithMuseSparkMaxFallback(effInput, dispatch, parseEffortLevel)
+                ))
+          )) as HttpExecuteResult;
+        const firstSingle = await dispatchSingle(input);
+        const reqCtx = currentRequestContext();
+        const rotatedSingle = await maybeRotateOpencodeFreeSession(
+          firstSingle,
+          { stableKey: reqCtx?.stableSessionKey, sessionId: reqCtx?.stableSessionId },
+          () => dispatchSingle({ ...input, skipUpstreamRetry: true }),
+          log,
+          cid
+        );
+        const single = reqCtx?.gatedFreeTier
+          ? await maybeRetryOpencodeRefusalDirect(
+              rotatedSingle,
+              hasAmbientProxyContext(),
+              async () =>
+                (await guardStall(
+                  await runWithDirectFetchContext(() =>
+                    dispatchWithMuseSparkMaxFallback(
+                      { ...input, skipUpstreamRetry: true },
+                      dispatch,
+                      parseEffortLevel
+                    )
+                  )
+                )) as HttpExecuteResult,
+              log,
+              cid
+            )
+          : rotatedSingle;
         const retryAfterRefusal = await retryFreeTierRefusalWithObservedTools(
           this.freeTierRetryCtx(input),
           input,
@@ -1501,13 +1568,21 @@ export class OpencodeExecutor extends BaseExecutor {
     void urlIndex;
     const surface = this._surface(credentials);
     const customBase = credentialBaseUrlOverride(credentials?.providerSpecificData?.baseUrl);
+    const requestFormat = this._requestFormat ?? resolveOpencodeTargetFormat(this.provider, model);
+    const v2Lane =
+      Boolean(model) &&
+      isOpencodeV2FreeTierLane(
+        surface,
+        this.provider,
+        model,
+        isOpencodeV2ClientFingerprintEnabled()
+      );
     // Off, unpublished or invalid: the registered base URL (or operator override).
     // A gated free-tier request keeps the inference contract's constant and never consults the catalog.
     const base =
       Boolean(model) && isGatedFreeTierRequest(surface, this.provider, model)
-        ? freeTierDispatchBase()
+        ? freeTierDispatchBase(requestFormat, v2Lane)
         : (customBase ?? getPublishedBaseUrl(this.provider, model) ?? this.config.baseUrl);
-    const requestFormat = this._requestFormat ?? resolveOpencodeTargetFormat(this.provider, model);
     return opencodeEndpointUrl(requestFormat, surface, base, model, stream);
   }
 
@@ -1538,6 +1613,11 @@ export class OpencodeExecutor extends BaseExecutor {
     // `Bearer public` — the credential flips with the lane; see opencodeFreeTierContract.ts.
     const surface = this._surface(credentials);
     const gatedScope = Boolean(model) && isGatedFreeTierRequest(surface, this.provider, model);
+    const v2Flag = isOpencodeV2ClientFingerprintEnabled();
+    const v2Lane =
+      Boolean(model) && isOpencodeV2FreeTierLane(surface, this.provider, model, v2Flag);
+    const reqCtx = currentRequestContext();
+    if (reqCtx) reqCtx.gatedFreeTier = v2Lane;
     const freeTier = gatedScope ? resolveFreeTierCredential() : null;
     // #8467: honor Extra API Keys rotation via BaseExecutor.resolveEffectiveKey.
     // Fall back to accessToken only when no apiKey/extras resolve to a key.
@@ -1547,8 +1627,9 @@ export class OpencodeExecutor extends BaseExecutor {
 
     if (key) {
       if (this._requestFormat === "claude") {
-        headers["x-api-key"] = key;
-      } else if (this.usesZenApiKeyAuth()) {
+        if (v2Lane) headers["Authorization"] = `Bearer ${key}`;
+        else headers["x-api-key"] = key;
+      } else if (this.usesZenApiKeyAuth() && this.provider !== "opencode") {
         applyZenResponsesAuth(headers, key, gatedScope);
       } else if (isGoGeminiWire(this._requestFormat, surface)) {
         headers["x-goog-api-key"] = key;
@@ -1561,22 +1642,13 @@ export class OpencodeExecutor extends BaseExecutor {
       headers["anthropic-version"] = "2023-06-01";
       applyOpencodeClaudeBeta(headers, clientHeaders, model, body);
     }
-    // The free tier only answers streamed requests (measured 2026-09-17: a non-streamed
-    // body answers 403 FreeTierError), so a JSON client is served by streaming upstream and
-    // rebuilding the JSON body from the event stream — the path chatCore already takes for
-    // any buffered event-stream response. Announcing the stream here keeps that buffering an
-    // expected outcome rather than a warning.
     if (stream || gatedScope) {
       headers["Accept"] = "text/event-stream";
     }
 
-    // Synthesize OpenCode CLI identity headers by default so Cloudflare in front of
-    // opencode.ai/zen doesn't 429 VPS requests lacking CLI identity. Opt-out via
-    // OPENCODE_SYNTHESIZE_CLI_HEADERS=false. Client-supplied headers always win;
-    // User-Agent is replaced with the CLI UA unless the client already sends one that
-    // looks like the OpenCode CLI. Default values match 9router's proven defaults.
-    // #16571: the OpenCode v2 client fingerprint is opt-in (default off: identity unchanged).
-    const v2Fingerprint = isOpencodeV2ClientFingerprintEnabled();
+    // OpenCode Free (`opencode`) always uses the 9routerx v2 CLI identity;
+    // `opencode-zen`/`opencode-go` follow OPENCODE_V2_CLIENT_FINGERPRINT_ENABLED.
+    const v2Fingerprint = v2Lane || v2Flag;
     const cliDefaults = resolveOpencodeCliDefaults(
       this.config?.id || this.provider || "opencode",
       gatedScope,
@@ -1584,6 +1656,14 @@ export class OpencodeExecutor extends BaseExecutor {
     );
 
     this._clientSession = clientSuppliedOpencodeSession(clientHeaders, body);
+    const stableKey = v2Lane
+      ? resolveOpencodeStableSessionKey(credentials?.connectionId, this._clientSession)
+      : null;
+    const stableSession = stableKey ? stableOpencodeSessionId(stableKey) : undefined;
+    if (reqCtx) {
+      reqCtx.stableSessionKey = stableKey;
+      reqCtx.stableSessionId = stableSession;
+    }
     if (clientHeaders || cliDefaults) {
       forwardOpencodeClientHeaders(headers, clientHeaders ?? {}, {
         synthesizeRequestId: true,
@@ -1593,6 +1673,7 @@ export class OpencodeExecutor extends BaseExecutor {
         reencodeSession: gatedScope,
         v2Fingerprint,
         forwardAllOpencodeHeaders: isOpencodePublishedCatalogRoutingEnabled(),
+        stableSessionHint: stableSession,
       });
     }
 
@@ -1685,15 +1766,22 @@ export class OpencodeExecutor extends BaseExecutor {
     // Free-tier request contract (see opencodeFreeTierContract.ts): streaming plus a
     // non-empty tools array, in the shape of the surface this model is served on. Paid
     // models on the same host are not gated and stay untouched.
+    const surface = this._surface(credentials);
+    const v2Lane = isOpencodeV2FreeTierLane(
+      surface,
+      this.provider,
+      model,
+      isOpencodeV2ClientFingerprintEnabled()
+    );
     const prepared = prepareFreeTierRequest(
       modifiedBody,
       this._requestFormat ?? resolveOpencodeTargetFormat(this.provider, model),
-      this._surface(credentials),
+      surface,
       this.provider,
       model,
       this._clientSession,
       body as object,
-      isOpencodeV2ClientFingerprintEnabled()
+      v2Lane
     );
     modifiedBody = prepared.body;
     // OpenCode's upstream 400s a request when a single enum property carries

@@ -5,12 +5,15 @@ import { generateSessionId } from "../services/sessionManager.ts";
 import {
   getCachedOpencodeCliVersion,
   OPENCODE_CLI_V2_VERSION_FALLBACK,
+  OPENCODE_FREE_V2_CLI_VERSION,
   refreshOpencodeCliVersion,
 } from "./opencodeCliVersion.ts";
 import {
   resolveOpencodeSessionIdentity,
   type OpencodeSessionBody,
 } from "./opencodeSessionIdentity.ts";
+import { getOpencodeProjectId } from "./opencodeProjectId.ts";
+import { generateOpencodeTraceHeaders } from "./opencodeStableSession.ts";
 
 /**
  * Default synthesized User-Agent. The upstream only parses the version, so this literal
@@ -139,12 +142,10 @@ export function resolveOpencodeCliDefaults(
   if (/^(0|false|no|off)$/i.test(process.env.OPENCODE_SYNTHESIZE_CLI_HEADERS?.trim() ?? "")) {
     return undefined;
   }
+  const isFreeProvider = providerId === "opencode";
+  const effectiveV2 = v2Fingerprint || (isFreeProvider && gated);
   const envUAKey = `${providerId.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_USER_AGENT`;
   const configuredUA = process.env[envUAKey]?.trim() || process.env.OPENCODE_USER_AGENT?.trim();
-  // Auto-refresh the live CLI version in the background (coalesced, 6h TTL, never
-  // throws); the default below reads the cache synchronously so synthesis never blocks.
-  // Skipped under test runners: their globalThis.fetch stubs count dispatches, and the
-  // registry lookup would be counted as one (same guard as adobeFireflySession).
   if (
     canStartBackgroundRefresh() &&
     !process.env.NODE_TEST_CONTEXT &&
@@ -153,16 +154,19 @@ export function resolveOpencodeCliDefaults(
   ) {
     void refreshOpencodeCliVersion();
   }
-  const synthesizedUA = v2Fingerprint
-    ? `opencode/latest/${v2CliVersion()}/cli`
-    : `opencode/${getCachedOpencodeCliVersion()}`;
+  const synthesizedUA = isFreeProvider
+    ? `opencode/latest/${OPENCODE_FREE_V2_CLI_VERSION}/cli`
+    : effectiveV2
+      ? `opencode/latest/${v2CliVersion()}/cli`
+      : `opencode/${getCachedOpencodeCliVersion()}`;
   return {
     userAgent:
-      configuredUA && (!gated || satisfiesOpencodeUserAgentContract(configuredUA, v2Fingerprint))
+      configuredUA && (!gated || satisfiesOpencodeUserAgentContract(configuredUA, effectiveV2))
         ? configuredUA
         : synthesizedUA,
-    client: process.env.OPENCODE_CLIENT?.trim() || (v2Fingerprint ? "cli" : "desktop"),
-    project: process.env.OPENCODE_PROJECT?.trim() || "global",
+    client: process.env.OPENCODE_CLIENT?.trim() || (effectiveV2 ? "cli" : "desktop"),
+    project:
+      process.env.OPENCODE_PROJECT?.trim() || (isFreeProvider ? getOpencodeProjectId() : "global"),
   };
 }
 
@@ -346,6 +350,7 @@ export function forwardOpencodeClientHeaders(
     reencodeSession?: boolean;
     v2Fingerprint?: boolean;
     forwardAllOpencodeHeaders?: boolean;
+    stableSessionHint?: string;
   }
 ): void {
   // 1. Forward User-Agent (opt-out for generic providers, #15632)
@@ -395,7 +400,8 @@ export function forwardOpencodeClientHeaders(
       options.sessionBody,
       options.keepAgentUserAgent === true,
       options.reencodeSession === true,
-      options.v2Fingerprint === true
+      options.v2Fingerprint === true,
+      options.stableSessionHint
     );
   }
 }
@@ -474,7 +480,8 @@ function applyCliDefaults(
   sessionBody?: OpencodeSessionBody,
   keepAgentUserAgent = false,
   reencodeSession = false,
-  v2Fingerprint = false
+  v2Fingerprint = false,
+  stableSessionHint?: string
 ): void {
   const clientUA = headers["User-Agent"] || headers["user-agent"];
   if (!keepsClientUserAgent(clientUA, keepAgentUserAgent, v2Fingerprint)) {
@@ -509,16 +516,22 @@ function applyCliDefaults(
     : clientSessionId && OPENCODE_SESSION_PATTERN.test(clientSessionId)
       ? clientSessionId
       : undefined;
+  const validStableHint =
+    v2Fingerprint && reencodeSession && stableSessionHint
+      ? isValidOpencodeSessionValue(stableSessionHint)
+      : undefined;
   const session = clientSessionId
     ? (canonicalClientSession ?? canonicalId("ses_", clientSessionId, recentSession))
-    : canonicalId("ses_", generateSessionId(sessionBody ?? null) ?? undefined, recentSession);
+    : (validStableHint ??
+      canonicalId("ses_", generateSessionId(sessionBody ?? null) ?? undefined, recentSession));
   headers["x-opencode-session"] = session;
   if (v2Fingerprint && reencodeSession) applyV2FreeTierSessionHeaders(headers, session);
 }
 
 /**
- * v2 fingerprint on a gated free-tier request (#16571): the v2 CLI sends no
- * `x-opencode-request` (a v1-only header) and carries its session on three more headers.
+ * v2 fingerprint on a gated free-tier request (9routerx / #16571): the v2 CLI
+ * sends no `x-opencode-request` (a v1-only header), mirrors its session onto
+ * three more headers, and carries W3C `traceparent` + `b3` trace headers.
  */
 function applyV2FreeTierSessionHeaders(headers: Record<string, string>, session: string): void {
   for (const key of Object.keys(headers)) {
@@ -527,6 +540,13 @@ function applyV2FreeTierSessionHeaders(headers: Record<string, string>, session:
   headers["x-opencode-session-id"] = session;
   headers["x-session-affinity"] = session;
   headers["x-session-id"] = session;
+  const hasTraceparent = Object.keys(headers).some((k) => k.toLowerCase() === "traceparent");
+  const hasB3 = Object.keys(headers).some((k) => k.toLowerCase() === "b3");
+  if (!hasTraceparent || !hasB3) {
+    const trace = generateOpencodeTraceHeaders();
+    if (!hasTraceparent) headers["traceparent"] = trace.traceparent;
+    if (!hasB3) headers["b3"] = trace.b3;
+  }
 }
 
 /**

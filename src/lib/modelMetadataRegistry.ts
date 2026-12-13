@@ -251,7 +251,10 @@ export function getCanonicalModelMetadata(input: {
   );
   const provider = resolved.provider;
   const providerAlias = provider ? PROVIDER_ID_TO_ALIAS[provider] || provider : null;
-  const registryModel = getRegistryModel(providerAlias || provider, resolved.model || modelId);
+  const registryModel =
+    (input.provider && input.provider !== provider
+      ? getRegistryModel(input.provider, resolved.model || modelId)
+      : null) ?? getRegistryModel(providerAlias || provider, resolved.model || modelId);
   const staticSpec = getModelSpec(resolved.model || modelId);
   const syncedCapability =
     provider && resolved.model

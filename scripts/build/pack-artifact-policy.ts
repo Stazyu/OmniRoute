@@ -88,6 +88,9 @@ export const APP_STAGING_ALLOWED_EXACT_PATHS: string[] = [
   // crashes with ERR_MODULE_NOT_FOUND (regressed in the published 3.8.41 tarball).
   "tls-options.mjs",
   "webdav-handler.mjs",
+  // Optional OpenCode Go stealth TLS sidecar binary (present when built with Go).
+  "open-sse/native/opencode-go-tls/build/opencode-go-tls",
+  "open-sse/native/opencode-go-tls/build/opencode-go-tls.exe",
 ];
 
 export const APP_STAGING_ALLOWED_PATH_PREFIXES: string[] = [
@@ -201,6 +204,7 @@ export const PACK_ARTIFACT_ROOT_ALLOWED_EXACT_PATHS: string[] = [
   "scripts/build/publicOpenApi.mjs",
   "scripts/build/backendOnlyPages.mjs",
   "scripts/build/build-tproxy-native.mjs",
+  "scripts/build/build-opencode-go-tls.mjs",
   "scripts/build/build-next-isolated.mjs",
   "scripts/build/colocate-standalone.mjs",
   "scripts/build/buildToolRunner.mjs",

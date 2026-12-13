@@ -260,6 +260,19 @@ RUN --mount=type=cache,id=s/92ca8a61-c1ba-421f-a389-d48ac7258c2d-next-cache,targ
   && npm run build \
   && node --input-type=module -e "import { createRequire } from 'node:module'; import { pathToFileURL } from 'node:url'; const standaloneRoot = '/app/.build/next/standalone/node_modules/'; const require = createRequire('/app/.build/next/standalone/package.json'); for (const pkg of ['@atjsh/llmlingua-2', '@huggingface/transformers', 'js-tiktoken']) { const resolved = require.resolve(pkg); if (!resolved.startsWith(standaloneRoot)) throw new Error(pkg + ' resolved outside standalone: ' + resolved); await import(pathToFileURL(resolved).href); } const onnxRuntime = require.resolve('onnxruntime-node'); if (!onnxRuntime.startsWith(standaloneRoot)) throw new Error('onnxruntime-node resolved outside standalone: ' + onnxRuntime); await import(pathToFileURL(onnxRuntime).href);"
 
+# ── OpenCode Go stealth TLS sidecar builder ───────────────────────────────
+# Builds the static Bun/BoringSSL TLS fingerprint sidecar used by OpenCode Free
+# and gated opencode-zen free-tier requests (CGO_ENABLED=0 → runs on Wolfi).
+FROM golang:1.24-alpine AS go-opencode-tls-builder
+WORKDIR /src/opencode-go-tls
+COPY open-sse/native/opencode-go-tls/go.mod open-sse/native/opencode-go-tls/go.sum ./
+RUN --mount=type=cache,target=/go/pkg/mod \
+  go mod download
+COPY open-sse/native/opencode-go-tls/ ./
+RUN --mount=type=cache,target=/go/pkg/mod \
+  --mount=type=cache,target=/root/.cache/go-build \
+  CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/opencode-go-tls .
+
 # ── Runtime OS (Wolfi) ─────────────────────────────────────────────────────
 # The runner stages start from Wolfi (Chainguard's open, glibc-based container distro), not
 # from Debian. Debian trixie ships its security fixes slowly: 3.8.54 carried 49 HIGH findings
@@ -370,6 +383,9 @@ ENV OMNIROUTE_MIGRATIONS_DIR=/app/migrations
 # Docker healthcheck script — not traced by Next.js standalone output, so copy
 # it explicitly. The HEALTHCHECK CMD references it as `node healthcheck.mjs`.
 COPY --chown=node:node --from=builder /app/scripts/dev/healthcheck.mjs ./healthcheck.mjs
+
+# OpenCode Go stealth TLS sidecar binary (Bun/BoringSSL fingerprint for free tier).
+COPY --chown=node:node --from=go-opencode-tls-builder /out/opencode-go-tls ./open-sse/native/opencode-go-tls/build/opencode-go-tls
 
 # Next.js standalone tracing omits the root LICENSE, so the published image shipped
 # without the license text. Copy it explicitly.

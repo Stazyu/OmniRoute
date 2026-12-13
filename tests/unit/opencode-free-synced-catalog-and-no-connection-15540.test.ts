@@ -31,13 +31,14 @@ test.after(async () => {
   fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
 });
 
-test("retired OpenCode Free never resolves synthetic credentials with a forced noauth pin", async () => {
-  assert.equal(Object.hasOwn(NOAUTH_PROVIDERS, "opencode"), false);
+test("restored OpenCode Free resolves synthetic noauth credentials when forced", async () => {
+  assert.equal(Object.hasOwn(NOAUTH_PROVIDERS, "opencode"), true);
   for (const allowed of [null, [] as string[], ["noauth"]]) {
     const creds = await auth.getProviderCredentials("opencode", null, allowed, "big-pickle", {
       forcedConnectionId: "noauth",
     });
-    assert.equal(creds, null, `allowed=${JSON.stringify(allowed)}: Free must remain retired`);
+    assert.ok(creds, `allowed=${JSON.stringify(allowed)}: OpenCode Free must resolve noauth creds`);
+    assert.equal((creds as { connectionId?: string }).connectionId, "noauth");
   }
 });
 

@@ -473,6 +473,8 @@ export function getSyncedCapabilities(provider?: string, modelId?: string): Capa
  * catalog.
  */
 const SYNCED_CAPABILITY_FALLBACK_ALIASES: Record<string, string[]> = {
+  opencode: ["opencode-zen"],
+  "opencode-zen": ["opencode"],
   "opencode-go": ["opencode-zen"],
 };
 
