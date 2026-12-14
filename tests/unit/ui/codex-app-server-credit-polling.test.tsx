@@ -1,4 +1,5 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { useEffect } from "react";
 import { NextIntlClientProvider } from "next-intl";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -19,18 +20,43 @@ const polling = vi.hoisted(() => ({
 
 vi.unmock("next-intl");
 
+/**
+ * Every mounted ProviderLimits instance registers its own `applyCachedQuotaState` with
+ * `useCachedQuotaPolling`. Keeping a single callback would pin every poll to whichever tab
+ * rendered last, so a two-tab test would observe the wrong instance and depend on render
+ * order. Each live instance therefore keeps a scope that routes a poll to it alone.
+ */
+type Apply = (connections: unknown[], caches: Record<string, unknown>) => void;
+const scopes = new Set<{ apply: Apply; mounted: boolean }>();
+
 vi.mock(
   "@/app/(dashboard)/dashboard/usage/components/ProviderLimits/useCachedQuotaPolling",
   () => ({
     useCachedQuotaPolling: (
       _readConnections: unknown,
       _readLimits: unknown,
-      apply: typeof polling.apply
+      apply: Apply,
+      _options?: unknown
     ) => {
+      useEffect(() => {
+        const scope = { apply, mounted: true };
+        scopes.add(scope);
+        return () => {
+          scope.mounted = false;
+          scopes.delete(scope);
+        };
+      }, [apply]);
       polling.apply = apply;
     },
   })
 );
+
+/** Apply one cached poll to every live ProviderLimits instance, as the real hook would. */
+function pollAll(connections: unknown[], caches: Record<string, unknown>) {
+  for (const scope of Array.from(scopes)) {
+    if (scope.mounted) scope.apply(connections, caches);
+  }
+}
 
 vi.mock("@/app/(dashboard)/dashboard/usage/components/ProviderLimits/QuotaCardGrid", () => ({
   default: ({
@@ -145,6 +171,7 @@ async function redeemCredit() {
 }
 
 afterEach(() => {
+  scopes.clear();
   cleanup();
   vi.unstubAllGlobals();
 });
@@ -207,7 +234,7 @@ describe("App Server reset-credit quota refresh", () => {
     expectSnapshot(2, oldTime);
     await click("Redeem credit");
     cached = pendingUsage;
-    act(() => polling.apply([connection], { [id]: pendingUsage }));
+    act(() => pollAll([connection], { [id]: pendingUsage }));
     expectSnapshot("Pending", resetTime);
 
     const secondTab = render(
@@ -217,11 +244,13 @@ describe("App Server reset-credit quota refresh", () => {
     );
     const secondTabCredit = await within(secondTab.container).findByLabelText("Credit count");
     await waitFor(() => expect(secondTabCredit.textContent).toBe("Pending"));
-    act(() => polling.apply([connection], { [id]: snapshot(resetTime, 2) }));
+    act(() => pollAll([connection], { [id]: snapshot(resetTime, 2) }));
     expect(secondTabCredit.textContent).toBe("Pending");
     firstTab.unmount();
-    act(() => polling.apply([connection], { [id]: snapshot(nextTime, 0) }));
-    expectSnapshot(0, nextTime);
+    // Only the second tab is live now, so its own apply must carry the newer observation.
+    act(() => pollAll([connection], { [id]: snapshot(nextTime, 0) }));
+    await waitFor(() => expect(secondTabCredit.textContent).toBe("0"));
+    expect(within(secondTab.container).getByLabelText("Observed at").textContent).toBe(nextTime);
 
     secondTab.unmount();
     const reloaded = render(
