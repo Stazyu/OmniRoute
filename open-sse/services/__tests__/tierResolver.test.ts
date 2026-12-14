@@ -294,8 +294,8 @@ describe("TierResolver", () => {
       const derived = deriveNoAuthFreeProviders();
       expect(derived.includes("uncloseai")).toBe(false);
       expect(derived.includes("duckduckgo-web")).toBe(true);
-      // The keyless `opencode` provider was removed (docs/reference/REMOVED_PROVIDERS.md).
-      expect(derived.includes("opencode")).toBe(false);
+      // Keyless OpenCode Free (`opencode`) is restored as a chat-tier noAuth provider.
+      expect(derived.includes("opencode")).toBe(true);
     });
 
     it("deriveNoAuthFreeProviders excludes non-LLM noAuth providers", () => {

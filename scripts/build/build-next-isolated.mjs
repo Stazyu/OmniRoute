@@ -441,6 +441,23 @@ export async function main() {
         );
       }
 
+      // Best-effort: build the optional OpenCode Go stealth TLS sidecar BEFORE
+      // assembling, so the binary is copied into standalone when Go is installed.
+      try {
+        const { buildOpencodeGoTlsNative } = await import("./build-opencode-go-tls.mjs");
+        const res = buildOpencodeGoTlsNative(projectRoot);
+        console.log(
+          res.built
+            ? "[build-next-isolated] Built OpenCode Go stealth TLS sidecar binary"
+            : `[build-next-isolated] OpenCode Go stealth TLS sidecar skipped: ${res.reason}`
+        );
+      } catch (goErr) {
+        console.warn(
+          "[build-next-isolated] Non-fatal error building OpenCode Go stealth TLS sidecar:",
+          goErr?.message
+        );
+      }
+
       try {
         console.log(
           "[build-next-isolated] Assembling standalone bundle (static + public + natives + extras)..."

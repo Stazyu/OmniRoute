@@ -21,6 +21,7 @@ import assert from "node:assert/strict";
 import { OpencodeExecutor } from "../../open-sse/executors/opencode.ts";
 
 const CLI_UA_RE = /^opencode\/\d+\.\d+/;
+const CLI_V2_UA_RE = /^opencode\/latest\/\d+\.\d+\.\d+\/cli$/;
 const SESSION = "ses_00000000000000000000000000";
 
 function withEnv(entries: Record<string, string | undefined>, fn: () => void) {
@@ -123,14 +124,23 @@ test("R4: Go keeps a genuine OpenCode CLI User-Agent", () => {
 
 test("R5: the Zen free tier still replaces a non-CLI User-Agent", () => {
   withEnv(CLEAN_ENV, () => {
-    const executor = new OpencodeExecutor("opencode");
-    const headers = executor.buildHeaders(
+    const freeExecutor = new OpencodeExecutor("opencode");
+    const freeHeaders = freeExecutor.buildHeaders(
       null,
       true,
       { "User-Agent": "my-coding-agent/1.0" },
       "nemotron-3.5-lightning-free"
     );
-    assert.match(userAgentOf(headers) ?? "", CLI_UA_RE);
+    assert.match(userAgentOf(freeHeaders) ?? "", CLI_V2_UA_RE);
+
+    const zenExecutor = new OpencodeExecutor("opencode-zen");
+    const zenHeaders = zenExecutor.buildHeaders(
+      null,
+      true,
+      { "User-Agent": "my-coding-agent/1.0" },
+      "nemotron-3.5-lightning-free"
+    );
+    assert.match(userAgentOf(zenHeaders) ?? "", CLI_UA_RE);
   });
 });
 

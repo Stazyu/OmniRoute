@@ -6,7 +6,10 @@
  * Empty since the keyless OpenCode provider was removed (see
  * docs/reference/REMOVED_PROVIDERS.md): it was the only sibling pair.
  */
-const NOAUTH_SIBLING_PROVIDER_IDS: Record<string, string[]> = {};
+const NOAUTH_SIBLING_PROVIDER_IDS: Record<string, string[]> = {
+  "opencode-zen": ["opencode"],
+  "opencode-go": ["opencode"],
+};
 
 /** Provider ids to query when hydrating no-auth `providerSpecificData` for `providerId`. */
 export function getNoAuthHydrationProviderIds(providerId: string): string[] {

@@ -111,6 +111,15 @@ export const NATIVE_ASSET_ENTRIES = [
     src: ["src", "mitm", "tproxy", "native", "build", "Release", "transparent.node"],
     dest: ["src", "mitm", "tproxy", "native", "build", "Release", "transparent.node"],
   },
+  {
+    // Optional OpenCode Go stealth TLS sidecar binary (Bun/BoringSSL fingerprint).
+    // Built by build-opencode-go-tls before assembly when Go is installed; absent on
+    // Go-less builds → syncNativeAssetsToDir skips it gracefully and runtime falls
+    // back to Bun relay or Node fetch().
+    label: "OpenCode Go stealth TLS sidecar (optional)",
+    src: ["open-sse", "native", "opencode-go-tls", "build"],
+    dest: ["open-sse", "native", "opencode-go-tls", "build"],
+  },
 ];
 
 /** @type {{label:string, src:string[], dest:string[]}[]} */

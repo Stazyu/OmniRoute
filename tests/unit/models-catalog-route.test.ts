@@ -1631,10 +1631,14 @@ test("v1 models catalog includes noAuth provider models when no DB connections e
     ids.some((id) => id.startsWith("cfp/")),
     `Expected at least one cfp/* model in /v1/models but got none. IDs sample: ${ids.slice(0, 10).join(", ")}`
   );
-  assert.equal(
+  assert.ok(
     ids.some((id) => id.startsWith("oc/")),
+    `Expected at least one oc/* model in /v1/models for OpenCode Free. IDs sample: ${ids.slice(0, 10).join(", ")}`
+  );
+  assert.equal(
+    ids.some((id) => id.startsWith("opencode/")),
     false,
-    "the removed keyless OpenCode provider must not publish oc/* models"
+    "keyless OpenCode Free must publish under oc/* rather than colliding with opencode/*"
   );
 });
 

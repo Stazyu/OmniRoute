@@ -17,11 +17,6 @@ const { REGISTRY } = await import("../../open-sse/config/providerRegistry.ts");
 const { parseModel } = await import("../../open-sse/services/model.ts");
 const { isFreeModel, providerHasFreeModels } = await import("../../src/shared/utils/freeModels.ts");
 
-const REMOVED = fs.readFileSync(
-  path.join(import.meta.dirname, "../../docs/reference/REMOVED_PROVIDERS.md"),
-  "utf8"
-);
-
 test.after(() => {
   fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true });
 });
@@ -63,9 +58,12 @@ test("opencode-zen needs a key and lists the -free model ids", () => {
   }
 });
 
-test("there is no keyless OpenCode provider and opencode-zen is not badged free", () => {
-  assert.equal(REGISTRY["opencode"], undefined);
-  assert.match(REMOVED, /\|\s*`opencode`\s*\|\s*`oc`\s*\|/);
+test("keyless OpenCode Free is registered as oc while opencode-zen stays unbadged as free", () => {
+  const free = REGISTRY["opencode"];
+  assert.ok(free, "opencode must be registered");
+  assert.equal(free.alias, "oc");
+  assert.equal(free.executor, "opencode");
+  assert.equal(free.toolCalling, "emulated");
   assert.equal(providerHasFreeModels("opencode-zen"), false);
   assert.equal(isFreeModel("opencode-zen", { id: "deepseek-v4.1-flash-free" }), false);
 });

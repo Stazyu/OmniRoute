@@ -1124,9 +1124,8 @@ export const PROVIDER_MODELS_CONFIG: Record<string, ProviderModelsConfigEntry> =
     authPrefix: "Bearer ",
     parseResponse: (data) => data.data || data.models || [],
   },
-  // OpenCode CLI identity headers on both opencode-family entries (see
-  // buildOpencodeModelsDiscoveryEntry above for why — bare "Bun fetch" calls
-  // without x-opencode-session are what OpenCode's operator warning names).
+  // OpenCode CLI identity headers on all three opencode-family entries.
+  opencode: buildOpencodeModelsDiscoveryEntry("https://opencode.ai/zen/v1/models"),
   "opencode-zen": buildOpencodeModelsDiscoveryEntry("https://opencode.ai/zen/v1/models"),
   "opencode-go": buildOpencodeModelsDiscoveryEntry("https://opencode.ai/zen/go/v1/models"),
   // #21219 — z.ai's API-key provider serves an OpenAI-shaped model list on the

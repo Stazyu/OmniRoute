@@ -45,6 +45,15 @@ export async function readRateLimitRetryHintMs(response: Response): Promise<numb
  * caller (account rotation / model lockout honors the hint from there).
  */
 export async function shouldSkipIntraRetryFor429(response: Response): Promise<boolean> {
-  const hintMs = await readRateLimitRetryHintMs(response);
+  const headerMs = retryAfterHeaderMs(response.headers);
+  if (headerMs !== null) return headerMs > INTRA_RETRY_MAX_HINT_MS;
+  const text = await readErrorBodyText(response.clone()).catch(() => "");
+  if (!text) return false;
+  // OpenCode free-tier session budget exhaustion: retrying the identical session
+  // inside BaseExecutor burns time on the same spent bucket instead of letting
+  // OpencodeExecutor rotate the stable session.
+  if (text.includes("FreeUsageLimitError")) return true;
+  const hintMs =
+    parseDetailedRetryHintFromJsonBody(text, Number.MAX_SAFE_INTEGER)?.retryAfterMs ?? null;
   return hintMs !== null && hintMs > INTRA_RETRY_MAX_HINT_MS;
 }

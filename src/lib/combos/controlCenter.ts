@@ -1,4 +1,5 @@
 import { normalizeComboModels, type ComboStep } from "./steps";
+import { resolveComboTargetModelStr } from "../../../open-sse/services/combo/opencodeTargetAlias.ts";
 import { resolveProviderAlias } from "../../../open-sse/services/providerAlias.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -123,9 +124,10 @@ function providerFromModel(model: string | null | undefined): string | null {
   // Resolve through the general alias table that target resolution applies
   // before dispatch, so this label matches what actually executed upstream
   // instead of a raw, un-aliased prefix slice.
-  const slashIndex = model.indexOf("/");
+  const normalized = resolveComboTargetModelStr(model);
+  const slashIndex = normalized.indexOf("/");
   if (slashIndex <= 0) return null;
-  const prefix = model.slice(0, slashIndex);
+  const prefix = normalized.slice(0, slashIndex);
   return resolveProviderAlias(prefix) || prefix;
 }
 

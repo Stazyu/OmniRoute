@@ -46,12 +46,8 @@ test("removing Free preserves authenticated Zen imports without generic free gra
   }
 });
 
-test("Free is absent while authenticated Zen and Go model registries remain", () => {
-  assert.equal(Object.hasOwn(NOAUTH_PROVIDERS, "opencode"), false);
-  assert.equal(
-    FREE_MODEL_BUDGETS.some((row) => row.provider === "opencode"),
-    false
-  );
+test("OpenCode Free is restored on this fork while authenticated Zen and Go registries remain", () => {
+  assert.equal(Object.hasOwn(NOAUTH_PROVIDERS, "opencode"), true);
   assert.ok(PROVIDER_MODELS["opencode-zen"].length > 0);
   assert.ok(PROVIDER_MODELS["opencode-go"].length > 0);
 });

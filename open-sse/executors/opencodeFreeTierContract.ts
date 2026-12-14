@@ -46,6 +46,8 @@ import {
 import { isOpencodeFreeTierRefusal } from "./opencodeGeoBlock.ts";
 import { sanitizeToolChoice, v2PlaceholderTool } from "../utils/opencodeFingerprintSchemas.ts";
 import { OPENCODE_CLI_PROMPT_TEMPLATE, OPENCODE_CLI_TOOLS } from "./opencodeCliPrompt.ts";
+import { concealOpencodeV2FingerprintTools } from "./opencodeV2Harness.ts";
+import { isOpencodeAutoToolChoiceModel } from "./opencodeSessionRetry.ts";
 import {
   forgetAttempt,
   planShape,
@@ -94,6 +96,8 @@ export interface FreeTierContractAttempt {
    * one of them is dropped from the response (see `opencodeInjectedToolFilter.ts`).
    */
   readonly injectedToolNames?: readonly string[];
+  /** True when the 9routerx v2 harness + execute/CALL_TOOL protocol shaped this request. */
+  readonly v2Harness?: boolean;
 }
 
 /**
@@ -144,14 +148,34 @@ interface OpencodeFreeCatalog {
 const OPENCODE_LEGACY_FREE_MODELS = new Set([
   "big-pickle",
   "deepseek-v4.1-flash-free",
+  "deepseek-v4-flash-free",
   "mimo-v2.6-flash-free",
+  "mimo-v2.5-free",
+  "glm-5.3-flash-free",
+  "space-bunny-free",
+  "muse-spark-1.2-contributor-free",
+  "muse-spark-1.3-contributor-free",
+  "muse-ember-1.1-free",
   "hy3-free",
+  "hy4-flash-free",
   "nemotron-3-ultra-free",
+  "nemotron-3.5-lightning-free",
+  "nemotron-3.5-super-vl-free",
   "north-mini-code-free",
+  "iceman-free",
+  "subq-savant-1.4-free",
+  "flint-v1.1-free",
+  "jev-1.13-free",
+  "union-alpha",
+  "exo-free",
+  "fledge-alpha-free",
+  "longcat-2.0-free",
+  "longcat-2.5-preview-free",
+  "beam-free",
 ]);
 
 /** Provider ids whose live catalog feeds the `opencode` family (canonical + aliases). */
-const OPENCODE_CATALOG_PROVIDER_IDS = ["opencode-zen", "opencode"] as const;
+const OPENCODE_CATALOG_PROVIDER_IDS = ["opencode", "opencode-zen"] as const;
 
 let freeCatalogCache: OpencodeFreeCatalog | null = null;
 
@@ -241,12 +265,17 @@ const GO_SURFACE_BASE_URL = "https://opencode.ai/zen/go/v1";
 const GO_INFERENCE_BASE_PREFIX = "https://opencode.ai/inference/go";
 
 /**
- * Where a gated free-tier request is sent. Since 2026-10-14 the OpenCode client takes its
- * base URL from the models.dev catalog (`https://opencode.ai/inference/v1`), and the free
- * tier refuses the very same request on `/zen/v1` with 403 FreeTierError. Paid models keep
- * the registry base URL, which still serves them.
+ * Legacy free-tier inference base URL (used by `opencode-zen` default lane and
+ * Claude Messages `/messages`, which 404s under `/inference/openai/v1`).
  */
 export const FREE_TIER_INFERENCE_BASE_URL = "https://opencode.ai/inference/v1";
+
+/**
+ * 9routerx v2 inference gate base URL for OpenAI Chat Completions and Responses
+ * on OpenCode Free (`opencode`/`oc`) and v2-enabled free requests.
+ */
+export const FREE_TIER_V2_INFERENCE_BASE_URL = "https://opencode.ai/inference/openai/v1";
+export const FREE_TIER_MESSAGES_INFERENCE_BASE_URL = "https://opencode.ai/inference/v1";
 
 /**
  * Where OpenCode Go serves its Gemini-wire models (e.g. `gemini-4-argon`):
@@ -809,6 +838,58 @@ function prepareRelayRequest<T>(
   return { body: canonical.body as T, attempt };
 }
 
+/** Operator opt-out for the 9routerx v2 harness body shaper. */
+function isV2HarnessContractEnabled(): boolean {
+  return (process.env.OPENCODE_FREE_TIER_V2_HARNESS || "").trim().toLowerCase() !== "off";
+}
+
+/**
+ * Whether this gated free-tier request uses the full 9routerx v2 lane
+ * (`/inference/openai/v1`, verbatim v2.1.4 harness preamble + 12 genuine tools,
+ * `execute/CALL_TOOL` bridge, Go stealth TLS sidecar). Always on for the
+ * keyless `opencode` ("OpenCode Free") provider; opt-in on `opencode-zen` via
+ * `OPENCODE_V2_CLIENT_FINGERPRINT_ENABLED` so existing `opencode-zen` contracts
+ * stay unchanged when the flag is off.
+ */
+export function isOpencodeV2FreeTierLane(
+  surface: OpencodeSurface,
+  provider: string,
+  model: string,
+  v2FlagEnabled = false
+): boolean {
+  if (!isGatedFreeTierRequest(surface, provider, model)) return false;
+  return provider === "opencode" || v2FlagEnabled;
+}
+
+function prepareV2HarnessRequest<T>(
+  body: T,
+  requestFormat: string | null,
+  provider: string,
+  model: string,
+  session: string | undefined,
+  origin: object | undefined
+): { body: T; attempt: FreeTierContractAttempt } | null {
+  if (!isV2HarnessContractEnabled()) return null;
+  if (!body || typeof body !== "object" || Array.isArray(body)) return null;
+  const clientTools = clientToolsOf(body);
+  const shaped = concealOpencodeV2FingerprintTools(body, {
+    requestFormat,
+    forceAutoChoice: isOpencodeAutoToolChoiceModel(model),
+  });
+  const attempt: FreeTierContractAttempt = {
+    provider,
+    model,
+    session,
+    borrowed: false,
+    clientToolNames: clientTools.names,
+    clientParameters: clientTools.parameters,
+    injectedToolNames: shaped.injectedBuiltinNames,
+    v2Harness: true,
+  };
+  if (isTrackable(origin)) rememberAttempt(origin, attempt);
+  return { body: shaped.body, attempt };
+}
+
 export function prepareFreeTierRequest<T>(
   body: T,
   requestFormat: string | null,
@@ -824,6 +905,10 @@ export function prepareFreeTierRequest<T>(
   if (!requiresFreeTierRequestContract(surface, provider, model)) {
     if (isTrackable(origin)) forgetAttempt(origin);
     return { body, attempt: null };
+  }
+  if (v2Fingerprint && isOpencodeV2FreeTierLane(surface, provider, model, true)) {
+    const v2Shaped = prepareV2HarnessRequest(body, requestFormat, provider, model, session, origin);
+    if (v2Shaped) return v2Shaped;
   }
   const relayed = prepareRelayRequest(body, requestFormat, provider, model, session, origin);
   if (relayed) return relayed;

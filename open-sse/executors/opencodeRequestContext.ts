@@ -22,6 +22,11 @@ export interface RequestContext {
   reselectPoolMember?: () => Promise<unknown>;
   /** Set once the free-tier egress probe ran for this request (one probe per request). */
   freeTierEgressProbed?: boolean;
+  /** Whether the active request targets the gated free-tier inference surface. */
+  gatedFreeTier?: boolean;
+  /** Router-owned stable session key/id for 429 FreeUsageLimitError rotation. */
+  stableSessionKey?: string | null;
+  stableSessionId?: string;
 }
 
 const store = new AsyncLocalStorage<RequestContext>();

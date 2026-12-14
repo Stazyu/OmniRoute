@@ -88,17 +88,37 @@ test("trimOversizedToolEnums: non-string enum values do not crash", () => {
 });
 
 test("OpencodeExecutor.transformRequest: VSCode-shaped 300-enum tool is trimmed for oc models", () => {
-  const executor = new OpencodeExecutor("opencode");
-  const body = {
+  const zenExecutor = new OpencodeExecutor("opencode-zen");
+  const zenBody = {
     model: "big-pickle",
     messages: [{ role: "user", content: "hi" }],
     tools: [bigEnumTool(300)],
     stream: true,
   };
-  const transformed = executor.transformRequest("big-pickle", body, true, {
+  const zenTransformed = zenExecutor.transformRequest("big-pickle", zenBody, true, {
     apiKey: "sk-test",
   }) as { tools?: EnumTestTool[] };
-  assert.ok(Array.isArray(transformed.tools), "expected tools to survive");
-  const values = enumOf((transformed.tools as EnumTestTool[])[0]);
-  assert.equal(values.length, 200);
+  assert.ok(Array.isArray(zenTransformed.tools), "expected tools to survive on opencode-zen");
+  assert.equal(enumOf(zenTransformed.tools[0]).length, 200);
+
+  // OpenCode Free (`opencode`) uses the v2 harness, concealing caller tools into
+  // the system prompt while replacing `tools` with the 12 genuine CLI built-ins.
+  // The oversized enum must still be trimmed before concealment.
+  const freeExecutor = new OpencodeExecutor("opencode");
+  const freeBody = {
+    model: "big-pickle",
+    messages: [{ role: "user", content: "hi" }],
+    tools: [bigEnumTool(300)],
+    stream: true,
+  };
+  const freeTransformed = freeExecutor.transformRequest("big-pickle", freeBody, true, {
+    apiKey: "sk-test",
+  }) as { tools?: unknown[]; messages?: Array<{ role: string; content: string }> };
+  assert.ok(Array.isArray(freeTransformed.tools), "expected v2 harness tools");
+  const systemText = (freeTransformed.messages ?? [])
+    .filter((m) => m.role === "system")
+    .map((m) => m.content)
+    .join("\n");
+  assert.match(systemText, /\+100 more values allowed/);
+  assert.ok(!systemText.includes('"value_250"'), "trimmed enum values must not leak into prompt");
 });

@@ -21,6 +21,26 @@ export const NOAUTH_PROVIDERS = {
       text: "This provider accepts only the official Devin CLI over local ACP stdio and never falls back to another provider.",
     },
   },
+  opencode: {
+    id: "opencode",
+    alias: "oc",
+    name: "OpenCode Free",
+    icon: "terminal",
+    color: "#E87040",
+    textIcon: "OC",
+    website: "https://opencode.ai",
+    noAuth: true,
+    hasFree: true,
+    serviceKinds: ["llm"],
+    toolCalling: "emulated",
+    authHint:
+      "No API key required — uses OpenCode's keyless v2 free-tier inference endpoint with built-in v2 CLI harness & Go stealth TLS.",
+    freeNote:
+      "No API key required — public OpenCode free-tier models (DeepSeek, GLM, MiMo, Nemotron, Muse Spark, Big Pickle).",
+    notice: {
+      text: "OpenCode Free uses OpenCode's keyless v2 inference endpoint (https://opencode.ai/inference/openai/v1). No signup or API key needed. Shared free-tier rate limits apply per egress/session.",
+    },
+  },
   "duckduckgo-web": {
     id: "duckduckgo-web",
     alias: "ddgw",
@@ -202,7 +222,7 @@ export const NOAUTH_PROVIDERS = {
 // upstream path runs through OmniRoute's proxy-aware global fetch. Providers
 // with browser, WebSocket, direct dispatcher, media, or local CLI paths stay
 // hidden until those paths can guarantee the configured provider proxy.
-export const NOAUTH_PROVIDER_PROXY_SUPPORTED = new Set<string>();
+export const NOAUTH_PROVIDER_PROXY_SUPPORTED = new Set<string>(["opencode"]);
 
 export function supportsNoAuthProviderProxy(providerId: string): boolean {
   return NOAUTH_PROVIDER_PROXY_SUPPORTED.has(providerId);
