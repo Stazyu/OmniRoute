@@ -207,7 +207,14 @@ test("OpencodeExecutor.buildHeaders: #8467 guard — override uses resolveEffect
   );
   const buildHeadersStart = source.indexOf("buildHeaders(");
   assert.ok(buildHeadersStart >= 0);
-  const buildHeadersBody = source.slice(buildHeadersStart, buildHeadersStart + 1200);
+  const nextMethodStart = source.indexOf(
+    "private applyDeepSeekJsonSchemaFallback",
+    buildHeadersStart
+  );
+  const buildHeadersBody = source.slice(
+    buildHeadersStart,
+    nextMethodStart > buildHeadersStart ? nextMethodStart : buildHeadersStart + 2500
+  );
   assert.match(buildHeadersBody, /resolveEffectiveKey\s*\(/);
   assert.doesNotMatch(
     buildHeadersBody,

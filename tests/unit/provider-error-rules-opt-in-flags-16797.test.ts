@@ -34,11 +34,16 @@ function withFlag<T>(flag: string, fn: () => T): T {
 
 test("egress family: opencode-zen is out by default and in with the flag", () => {
   assert.equal(rules.isEgressBucketedLockScope("opencode-zen"), false);
-  assert.deepEqual(rules.egressBucketedLockProviders(), ["opencode-cli", "opencode-go"]);
+  assert.deepEqual(rules.egressBucketedLockProviders(), [
+    "opencode",
+    "opencode-cli",
+    "opencode-go",
+  ]);
   withFlag("OPENCODE_ZEN_EGRESS_IP_LOCK_ENABLED", () => {
     assert.equal(rules.isEgressBucketedLockScope("opencode-zen"), true);
     assert.equal(rules.isEgressBucketedLockScope("OpenCode-Zen"), true, "case-insensitive");
     assert.deepEqual(rules.egressBucketedLockProviders(), [
+      "opencode",
       "opencode-cli",
       "opencode-go",
       "opencode-zen",
@@ -49,10 +54,12 @@ test("egress family: opencode-zen is out by default and in with the flag", () =>
 
 test("egress family: an explicit OMNIROUTE_EGRESS_IP_LOCK_PROVIDERS value wins over the flag", () => {
   assert.deepEqual([...rules.resolveEgressIpLockProviders(undefined, false)].sort(), [
+    "opencode",
     "opencode-cli",
     "opencode-go",
   ]);
   assert.deepEqual([...rules.resolveEgressIpLockProviders("  ", true)].sort(), [
+    "opencode",
     "opencode-cli",
     "opencode-go",
     "opencode-zen",

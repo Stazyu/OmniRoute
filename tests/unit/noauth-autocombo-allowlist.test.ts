@@ -90,9 +90,13 @@ test.after(async () => {
   }
 });
 
-// Emulated-tool-calling providers expected on a fresh install. Devin is emulated too,
-// but its local CLI readiness gate keeps it out until authentication is confirmed.
+// Browser-backed emulated-tool-calling providers expected on a fresh install once their
+// readiness probes succeed. Devin is emulated too, but its local CLI readiness gate keeps
+// it out until authentication is confirmed.
 const AVAILABLE_BROWSER_PROVIDERS = ["cloudflare-playground", "duckduckgo-web"];
+// All synthetic-noauth candidates present on a fresh install when browser probes are ready
+// (HTTP keyless `opencode` needs no browser readiness probe).
+const FRESH_INSTALL_NOAUTH_PROVIDERS = [...AVAILABLE_BROWSER_PROVIDERS, "opencode"];
 // Keyless providers that never opted in — must stay out of every auto/* pool.
 const EXCLUDED_NOAUTH_PROVIDERS = [
   "aihorde",
@@ -105,7 +109,7 @@ const EXCLUDED_NOAUTH_PROVIDERS = [
 test("fresh install: the emulated-tool-calling no-auth providers are present in the auto-combo pool", async () => {
   const combo = await virtualFactory.createVirtualAutoCombo(undefined);
 
-  for (const providerId of AVAILABLE_BROWSER_PROVIDERS) {
+  for (const providerId of FRESH_INSTALL_NOAUTH_PROVIDERS) {
     const models = combo.models.filter((m: { providerId: string }) => m.providerId === providerId);
     assert.ok(
       models.length >= 1,
@@ -154,7 +158,7 @@ test("fresh install: ONLY the emulated-tool-calling providers are synthetic-noau
   ].sort();
   assert.deepEqual(
     noauthProviders,
-    [...AVAILABLE_BROWSER_PROVIDERS].sort(),
+    [...FRESH_INSTALL_NOAUTH_PROVIDERS].sort(),
     `only the emulated-tool-calling providers may be no-auth (connectionId="noauth") candidates on a ` +
       `fresh install, but found: ${JSON.stringify(noauthProviders)}`
   );

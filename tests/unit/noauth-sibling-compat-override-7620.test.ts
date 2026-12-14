@@ -34,14 +34,15 @@ test("#7620: isHidden override written under raw 'opencode' stays on the raw key
   );
 });
 
-test("getNoAuthHydrationProviderIds never hydrates the retired OpenCode Free sibling", () => {
-  // Paid providers hydrate only their own overrides after Free retirement.
-  assert.deepEqual(getNoAuthHydrationProviderIds("opencode-zen"), ["opencode-zen"]);
-  assert.deepEqual(getNoAuthHydrationProviderIds("opencode-go"), ["opencode-go"]);
+test("getNoAuthHydrationProviderIds merges the no-auth sibling so 'opencode-zen' resolution reaches 'opencode' overrides", () => {
+  // Sibling map contract: opencode-zen (and opencode-go) hydrate from opencode.
+  assert.deepEqual(getNoAuthHydrationProviderIds("opencode-zen"), ["opencode-zen", "opencode"]);
+  assert.deepEqual(getNoAuthHydrationProviderIds("opencode-go"), ["opencode-go", "opencode"]);
   // A provider with no siblings resolves to just itself (requested id first).
   assert.deepEqual(getNoAuthHydrationProviderIds("opencode"), ["opencode"]);
 
-  // Raw legacy overrides remain readable without leaking to paid resolution.
+  // End-to-end: an override written under "opencode" is found when the merged
+  // sibling set for the resolved gateway id "opencode-zen" is walked.
   mergeModelCompatOverride("opencode", "claude-sonnet-5", {
     apiFormat: "responses",
     targetFormat: "claude",
@@ -51,11 +52,10 @@ test("getNoAuthHydrationProviderIds never hydrates the retired OpenCode Free sib
     getModelCompatOverrides(id)
   );
   const resolved = merged.find((m) => m.id === "claude-sonnet-5");
-  assert.equal(resolved, undefined, "retired Free overrides must not leak into Zen");
-  const raw = getModelCompatOverrides("opencode").find((m) => m.id === "claude-sonnet-5");
-  assert.equal(raw?.isHidden, true);
-  assert.equal(raw?.apiFormat, "responses");
-  assert.equal(raw?.targetFormat, "claude");
+  assert.ok(resolved, "sibling-merged overrides must include the 'opencode' row");
+  assert.equal(resolved.isHidden, true);
+  assert.equal(resolved.apiFormat, "responses");
+  assert.equal(resolved.targetFormat, "claude");
 });
 
 test("getModelInfo('opencode/<model>') still resolves to authenticated Zen and its own overrides", async () => {

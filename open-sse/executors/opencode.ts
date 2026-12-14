@@ -190,6 +190,12 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
 
+function trimBodyToolEnums(body: unknown): void {
+  if (isPlainRecord(body) && Array.isArray(body.tools)) {
+    trimOversizedToolEnums(body.tools);
+  }
+}
+
 /** Whether a Responses-API reasoning item carries plaintext in `content` or `summary`. */
 function hasReplayableReasoningText(item: Record<string, unknown>): boolean {
   return [item.content, item.summary].some(
@@ -1763,6 +1769,11 @@ export class OpencodeExecutor extends BaseExecutor {
   ): unknown {
     let modifiedBody = super.transformRequest(model, body, stream, credentials);
     modifiedBody = this.applyDeepSeekJsonSchemaFallback(model, modifiedBody);
+    // OpenCode's upstream 400s a request when a single enum property carries
+    // more than 250 values or 15000 combined characters (VSCode-shaped caller
+    // tools hit this). Trim caller tools before free-tier shaping (so concealed
+    // v2 harness prompts stay bounded too) and again after for borrowed tools.
+    trimBodyToolEnums(modifiedBody);
     // Free-tier request contract (see opencodeFreeTierContract.ts): streaming plus a
     // non-empty tools array, in the shape of the surface this model is served on. Paid
     // models on the same host are not gated and stay untouched.
@@ -1784,18 +1795,7 @@ export class OpencodeExecutor extends BaseExecutor {
       v2Lane
     );
     modifiedBody = prepared.body;
-    // OpenCode's upstream 400s a request when a single enum property carries
-    // more than 250 values or 15000 combined characters (VSCode-shaped caller
-    // tools hit this). Cap oversized enums on every surface before dispatch —
-    // covers caller tools and contract-borrowed declarations alike.
-    if (
-      modifiedBody &&
-      typeof modifiedBody === "object" &&
-      !Array.isArray(modifiedBody) &&
-      Array.isArray((modifiedBody as Record<string, unknown>).tools)
-    ) {
-      trimOversizedToolEnums((modifiedBody as Record<string, unknown>).tools);
-    }
+    trimBodyToolEnums(modifiedBody);
     // 9router#1442: OpenCode upstreams (e.g. kimi-k2.6 via opencode-go) return
     // 400 "Extra inputs are not permitted, field: 'client_metadata'" — an
     // OpenAI-Codex/Claude-CLI passthrough field with no equivalent here. The

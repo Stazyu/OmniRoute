@@ -51,6 +51,7 @@ test("bare-model inference names only the approved providers in its preference r
     "codex",
     "gemini",
     "openai",
+    "opencode",
     "opencode-zen",
   ]);
 });

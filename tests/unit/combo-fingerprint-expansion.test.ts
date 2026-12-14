@@ -1,13 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-// #5521 — A fingerprint-provider connection with multiple fingerprints in
+// #5521 — An opencode connection with multiple fingerprints in
 // provider_specific_data.fingerprints was treated as a single combo target,
 // so only one fingerprint (one IP) was used per request. The combo system
 // expands each fingerprint into its own target so all of them participate in
-// the round-robin. Its last member, the keyless OpenCode provider, was removed
-// (docs/reference/REMOVED_PROVIDERS.md), so only the provider-independent
-// helpers and the pass-through paths are exercised here.
+// the round-robin.
 
 const {
   isFingerprintProvider,
@@ -19,9 +17,8 @@ const {
 
 // ── isFingerprintProvider ────────────────────────────────────────────────────
 
-test("isFingerprintProvider: the removed keyless opencode provider returns false", () => {
-  // OpenCode Free (its last member) was removed — docs/reference/REMOVED_PROVIDERS.md.
-  assert.equal(isFingerprintProvider("opencode"), false);
+test("isFingerprintProvider: opencode returns true", () => {
+  assert.equal(isFingerprintProvider("opencode"), true);
 });
 
 test("isFingerprintProvider: openai returns false", () => {
