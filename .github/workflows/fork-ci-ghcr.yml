@@ -19,7 +19,7 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Override image tag (default: the branch name, i.e. next)"
+        description: "Override image tag (default: sanitized branch name, e.g. next or fix-foo)"
         type: string
         required: false
         default: ""
@@ -148,6 +148,9 @@ jobs:
   publish-ghcr:
     name: Build and Push GHCR (runner-base)
     needs: [lint-typecheck, test-vitest, test-unit]
+    # Run automatically on pushes to `next` and on demand via `workflow_dispatch`
+    # for any branch (PRs only run CI; trigger `workflow_dispatch` on the PR
+    # branch when a container image is needed for manual testing).
     if: github.repository != 'cheaper-inference/OmniRoute' && github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 180
@@ -171,16 +174,33 @@ jobs:
         run: |
           set -euo pipefail
           image="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
-          # Only `next` triggers this workflow, so the branch name IS the tag.
-          tag="${INPUT_TAG:-$REF_NAME}"
+          if [ -n "$INPUT_TAG" ]; then
+            tag="$INPUT_TAG"
+          else
+            # Sanitize branch names (e.g. `fix/foo` -> `fix-foo`) into a valid Docker tag.
+            tag="$(printf '%s' "$REF_NAME" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9._-]+/-/g; s/^[.-]+//; s/-+$//' | cut -c1-128)"
+          fi
           if ! [[ "$tag" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$ ]]; then
             echo "::error::Invalid Docker tag: $tag" >&2
             exit 1
           fi
           bundler="${INPUT_BUNDLER:-webpack}"
           short_sha="$(git rev-parse --short=12 HEAD)"
+          # Only move `latest` for standard `next` builds (never for feature branches
+          # or custom override tags dispatched manually).
+          publish_latest="false"
+          if [ "$REF_NAME" = "next" ] && [ "$tag" = "next" ]; then
+            publish_latest="true"
+          fi
+          tags="${image}:${tag}"
+          tags="${tags}"$'\n'"${image}:sha-${short_sha}"
+          if [ "$publish_latest" = "true" ]; then
+            tags="${tags}"$'\n'"${image}:latest"
+          fi
           printf 'image=%s\n' "$image" >> "$GITHUB_OUTPUT"
           printf 'tag=%s\n' "$tag" >> "$GITHUB_OUTPUT"
+          printf 'tags<<EOF\n%s\nEOF\n' "$tags" >> "$GITHUB_OUTPUT"
+          printf 'publish_latest=%s\n' "$publish_latest" >> "$GITHUB_OUTPUT"
           printf 'bundler=%s\n' "$bundler" >> "$GITHUB_OUTPUT"
           printf 'short_sha=%s\n' "$short_sha" >> "$GITHUB_OUTPUT"
 
@@ -206,10 +226,7 @@ jobs:
             OMNIROUTE_USE_TURBOPACK=${{ steps.meta.outputs.bundler == 'turbopack' && '1' || '0' }}
             OMNIROUTE_BUILD_MEMORY_MB=12288
             OMNIROUTE_BUILD_WORKERS=2
-          tags: |
-            ${{ steps.meta.outputs.image }}:${{ steps.meta.outputs.tag }}
-            ${{ steps.meta.outputs.image }}:latest
-            ${{ steps.meta.outputs.image }}:sha-${{ steps.meta.outputs.short_sha }}
+          tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha,scope=fork-ghcr-runner-base-amd64
           cache-to: type=gha,mode=max,scope=fork-ghcr-runner-base-amd64
 
@@ -218,15 +235,20 @@ jobs:
           IMAGE: ${{ steps.meta.outputs.image }}
           TAG: ${{ steps.meta.outputs.tag }}
           SHORT_SHA: ${{ steps.meta.outputs.short_sha }}
+          PUBLISH_LATEST: ${{ steps.meta.outputs.publish_latest }}
+          REF_NAME: ${{ github.ref_name }}
         run: |
           {
             printf '### Fork GHCR Image Published\n\n'
-            printf -- '- Version tag: `%s:%s`\n' "$IMAGE" "$TAG"
-            printf -- '- Latest tag: `%s:latest`\n' "$IMAGE"
+            printf -- '- Image: `%s:%s`\n' "$IMAGE" "$TAG"
+            if [ "$PUBLISH_LATEST" = "true" ]; then
+              printf -- '- Latest tag: `%s:latest`\n' "$IMAGE"
+            else
+              printf -- '- Latest tag: not moved (manual/non-default build from `%s`)\n' "$REF_NAME"
+            fi
             printf -- '- Immutable tag: `%s:sha-%s`\n' "$IMAGE" "$SHORT_SHA"
             printf -- '- Target: `runner-base` (`linux/amd64`)\n\n'
             printf '```bash\n'
             printf 'docker pull %s:%s\n' "$IMAGE" "$TAG"
-            printf 'docker pull %s:latest\n' "$IMAGE"
             printf '```\n'
           } >> "$GITHUB_STEP_SUMMARY"
