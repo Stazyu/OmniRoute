@@ -40,10 +40,20 @@ type JsonRecord = Record<string, unknown>;
 const IMAGE_MIME_RE = /^image\/[a-z0-9.+-]{1,40}$/i;
 
 const PROXY_GUARD_NO_TOOLS =
-  "You are answering a stateless API completion request. Answer directly from the conversation below. Do not run local shell commands or access workspace files.";
+  "You are answering a stateless API completion request. Ignore any local host working directory in the base environment prompt. Answer directly from the conversation below. Do not call built-in shell, file, or workspace tools.";
 
-const PROXY_GUARD_WITH_TOOLS =
-  "You are answering an API completion request. Do not use built-in workspace, shell, or file tools. Use only the provided client_tools MCP functions when a tool call is appropriate, or reply directly with text.";
+function buildProxyGuard(tools: CommandCodeBridgeTool[]): string {
+  if (tools.length === 0) return PROXY_GUARD_NO_TOOLS;
+  const mcpToolNames = tools.map((tool) => `mcp__client_tools__${tool.name}`).join(", ");
+  return (
+    "You are answering a proxied API completion request. " +
+    "Ignore any local host working directory mentioned in the base environment prompt — " +
+    "built-in host tools (Bash, Shell, Read, Write, Edit, Glob, Grep, WebFetch, WebSearch) " +
+    "are disabled and denied on this proxy host and MUST NEVER be called. " +
+    `To invoke a user tool, ONLY call the provided client_tools MCP functions: ${mcpToolNames}. ` +
+    "Otherwise reply directly with text."
+  );
+}
 
 function isRecord(value: unknown): value is JsonRecord {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -367,14 +377,14 @@ function formatTurnLabel(turn: NormalizedTurn): string {
 function buildPromptBlocks(options: {
   systemParts: string[];
   turns: NormalizedTurn[];
-  hasTools: boolean;
+  tools: CommandCodeBridgeTool[];
   directive: string;
 }): CommandCodeAcpPromptBlock[] {
-  const { systemParts, turns, hasTools, directive } = options;
+  const { systemParts, turns, tools, directive } = options;
   const sections: string[] = [];
   const allImages: Array<{ mimeType: string; data: string }> = [];
 
-  const guard = hasTools ? PROXY_GUARD_WITH_TOOLS : PROXY_GUARD_NO_TOOLS;
+  const guard = buildProxyGuard(tools);
   const instructions = [guard, ...systemParts, directive].filter((s) => s.trim().length > 0);
   if (instructions.length > 0) {
     sections.push(
@@ -382,27 +392,14 @@ function buildPromptBlocks(options: {
     );
   }
 
-  if (turns.length === 1 && turns[0].role === "user") {
-    if (turns[0].text) sections.push(turns[0].text);
-    allImages.push(...turns[0].images);
-  } else if (turns.length > 0) {
-    const history = turns.slice(0, -1);
-    const current = turns[turns.length - 1];
-
-    if (history.length > 0) {
-      const historyLines = history.map((turn) => {
-        allImages.push(...turn.images);
-        const label = formatTurnLabel(turn);
-        const body = turn.text || (turn.images.length > 0 ? "[attached image]" : "");
-        return `${label}: ${body}`;
-      });
-      sections.push(`<conversation_history>\n${historyLines.join("\n\n")}\n</conversation_history>`);
-    }
-
-    allImages.push(...current.images);
-    const currentLabel = formatTurnLabel(current);
-    const currentText = current.text || (current.images.length > 0 ? "[attached image]" : "");
-    sections.push(`<current_turn role="${currentLabel.toLowerCase()}">\n${currentText}\n</current_turn>`);
+  // Render every turn using the same append-only `Role: body` format for both
+  // single-turn and multi-turn requests so Turn 1 stays an exact byte-for-byte
+  // prefix of Turn 2+ (preventing prompt-cache invalidation across turns).
+  for (const turn of turns) {
+    allImages.push(...turn.images);
+    const label = formatTurnLabel(turn);
+    const body = turn.text || (turn.images.length > 0 ? "[attached image]" : "");
+    sections.push(`${label}: ${body}`);
   }
 
   const prompt: CommandCodeAcpPromptBlock[] = [];
@@ -444,7 +441,7 @@ export function parseCommandCodeAcpRequest(
   const prompt = buildPromptBlocks({
     systemParts,
     turns,
-    hasTools: tools.length > 0,
+    tools,
     directive,
   });
 
