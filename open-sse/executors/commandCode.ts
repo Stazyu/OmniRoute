@@ -1123,10 +1123,10 @@ export class CommandCodeExecutor extends BaseExecutor {
     upstreamExtraHeaders,
     clientHeaders,
   }: ExecuteInput) {
-    if (resolveCommandCodeTransport(credentials) === "acp") {
-      return executeCommandCodeViaAcp({ model, body, stream, signal });
-    }
     const apiKey = credentials?.apiKey || credentials?.accessToken;
+    if (resolveCommandCodeTransport(credentials) === "acp") {
+      return executeCommandCodeViaAcp({ model, body, stream, apiKey: apiKey || undefined, signal });
+    }
     if (!apiKey) throw new Error("Command Code API key required");
 
     const abortSignal = signal || undefined;

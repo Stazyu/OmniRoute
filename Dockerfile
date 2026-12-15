@@ -308,6 +308,17 @@ RUN if [ "$OMNIROUTE_INSTALL_FFMPEG" = "1" ]; then \
       apk add --no-cache ffmpeg; \
     fi
 
+# Optional Command Code CLI (`cmdc`) for the opt-in local ACP transport (Go plan).
+# Off by default so the upstream runner-base image stays lean; fork GHCR builds
+# enable it via build-arg OMNIROUTE_INSTALL_CMDC=1 and default to `latest`
+# (overridable via OMNIROUTE_CMDC_VERSION).
+ARG OMNIROUTE_INSTALL_CMDC=0
+ARG OMNIROUTE_CMDC_VERSION=latest
+RUN if [ "$OMNIROUTE_INSTALL_CMDC" = "1" ]; then \
+      npm install -g --ignore-scripts --no-audit --no-fund "command-code@${OMNIROUTE_CMDC_VERSION}" \
+      && cmdc --version; \
+    fi
+
 LABEL org.opencontainers.image.title="omniroute" \
   org.opencontainers.image.description="Unified AI proxy — route any LLM through one endpoint" \
   org.opencontainers.image.url="https://omniroute.online" \
@@ -329,8 +340,8 @@ ENV NODE_OPTIONS="--max-old-space-size=${OMNIROUTE_MEMORY_MB}"
 # Data directory inside Docker — must match the volume mount in docker-compose.yml
 ENV DATA_DIR=/app/data
 # New Compose named volumes inherit the ownership of their mount points in the image.
-RUN mkdir -p /app/data /run/codex-appserver /home/node/.codex \
-  && chown node:node /app /app/data /run/codex-appserver /home/node/.codex
+RUN mkdir -p /app/data /run/codex-appserver /home/node/.codex /home/node/.commandcode \
+  && chown node:node /app /app/data /run/codex-appserver /home/node/.codex /home/node/.commandcode
 
 # #13679: default the PUBLISHED image to requiring an API key. A bare
 # `docker run -p 20128:20128 … cheaperinference/omniroute` (README/QUICK-START
