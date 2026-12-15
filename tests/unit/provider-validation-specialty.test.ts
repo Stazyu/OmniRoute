@@ -111,7 +111,7 @@ test("validateCommandCodeProvider ignores caller baseUrl and chatPath overrides"
   assert.equal(result.valid, true);
 });
 
-test("Command Code validation reports Go API access restrictions without a CLI probe", async () => {
+test("validateCommandCodeProvider rejects when both /provider/v1 and /v1/generate return 403", async () => {
   const calls: string[] = [];
   globalThis.fetch = async (url) => {
     calls.push(String(url));
@@ -119,10 +119,11 @@ test("Command Code validation reports Go API access restrictions without a CLI p
   };
 
   const result = await validateCommandCodeProvider({ apiKey: "cc-key" });
-  assert.deepEqual(calls, ["https://api.commandcode.ai/provider/v1/chat/completions"]);
-  assert.equal(result.valid, false);
-  assert.match(result.error || "", /Go.*credits/i);
-  assert.doesNotMatch(result.error || "", /invalid API key/i);
+  assert.deepEqual(calls, [
+    "https://api.commandcode.ai/provider/v1/chat/completions",
+    "https://api.commandcode.ai/v1/generate",
+  ]);
+  assert.deepEqual(result, { valid: false, error: "Invalid API key" });
 });
 
 test("validateCommandCodeProvider defaults probe model to DeepSeek flash", async () => {
