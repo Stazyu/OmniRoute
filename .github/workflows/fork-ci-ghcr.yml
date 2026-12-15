@@ -30,6 +30,11 @@ on:
           - webpack
           - turbopack
         default: webpack
+      cmdc_version:
+        description: "Command Code CLI npm version/tag to bake (default: latest)"
+        type: string
+        required: false
+        default: "latest"
 
 concurrency:
   group: fork-ci-ghcr-${{ github.ref }}
@@ -227,6 +232,7 @@ jobs:
             OMNIROUTE_BUILD_MEMORY_MB=12288
             OMNIROUTE_BUILD_WORKERS=2
             OMNIROUTE_INSTALL_CMDC=1
+            OMNIROUTE_CMDC_VERSION=${{ inputs.cmdc_version || vars.OMNIROUTE_CMDC_VERSION || 'latest' }}
           tags: ${{ steps.meta.outputs.tags }}
           cache-from: type=gha,scope=fork-ghcr-runner-base-amd64
           cache-to: type=gha,mode=max,scope=fork-ghcr-runner-base-amd64

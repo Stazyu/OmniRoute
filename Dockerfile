@@ -310,10 +310,12 @@ RUN if [ "$OMNIROUTE_INSTALL_FFMPEG" = "1" ]; then \
 
 # Optional Command Code CLI (`cmdc`) for the opt-in local ACP transport (Go plan).
 # Off by default so the upstream runner-base image stays lean; fork GHCR builds
-# enable it via build-arg OMNIROUTE_INSTALL_CMDC=1.
+# enable it via build-arg OMNIROUTE_INSTALL_CMDC=1 and default to `latest`
+# (overridable via OMNIROUTE_CMDC_VERSION).
 ARG OMNIROUTE_INSTALL_CMDC=0
+ARG OMNIROUTE_CMDC_VERSION=latest
 RUN if [ "$OMNIROUTE_INSTALL_CMDC" = "1" ]; then \
-      npm install -g --ignore-scripts --no-audit --no-fund command-code@1.96.2 \
+      npm install -g --ignore-scripts --no-audit --no-fund "command-code@${OMNIROUTE_CMDC_VERSION}" \
       && cmdc --version; \
     fi
 
