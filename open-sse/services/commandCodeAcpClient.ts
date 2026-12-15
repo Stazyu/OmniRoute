@@ -816,12 +816,8 @@ class CommandCodeAcpWorker {
     }
   }
 
-  private settleStep(
-    session: AcpManagedSession,
-    step: ActiveStepState,
-    outcome: { ok: true; value: CommandCodeAcpTurnResult } | { ok: false; error: Error }
-  ): void {
-    if (step.settled) return;
+  private detachStep(session: AcpManagedSession, step: ActiveStepState): boolean {
+    if (step.settled) return false;
     step.settled = true;
     if (step.timer) {
       clearTimeout(step.timer);
@@ -830,8 +826,23 @@ class CommandCodeAcpWorker {
     if (session.activeStep === step) {
       session.activeStep = null;
     }
-    if (outcome.ok) step.resolve(outcome.value);
-    else step.reject(outcome.error);
+    return true;
+  }
+
+  private resolveStep(
+    session: AcpManagedSession,
+    step: ActiveStepState,
+    result: CommandCodeAcpTurnResult
+  ): void {
+    if (this.detachStep(session, step)) {
+      step.resolve(result);
+    }
+  }
+
+  private rejectStep(session: AcpManagedSession, step: ActiveStepState, error: Error): void {
+    if (this.detachStep(session, step)) {
+      step.reject(error);
+    }
   }
 
   private createStep(
@@ -862,24 +873,26 @@ class CommandCodeAcpWorker {
 
     if (turnTimeoutMs > 0) {
       step.timer = setTimeout(() => {
-        this.settleStep(session, step, {
-          ok: false,
-          error: new CommandCodeAcpError(
+        this.rejectStep(
+          session,
+          step,
+          new CommandCodeAcpError(
             `cmdc ACP session/prompt timed out after ${turnTimeoutMs}ms`,
             504,
             "acp_timeout"
-          ),
-        });
+          )
+        );
         void this.closeSession(session.sessionId);
       }, turnTimeoutMs);
       step.timer.unref?.();
     }
 
     const onAbort = () => {
-      this.settleStep(session, step, {
-        ok: false,
-        error: new CommandCodeAcpError("Client cancelled the request.", 499, "request_cancelled"),
-      });
+      this.rejectStep(
+        session,
+        step,
+        new CommandCodeAcpError("Client cancelled the request.", 499, "request_cancelled")
+      );
       void this.closeSession(session.sessionId);
     };
     input.signal?.addEventListener("abort", onAbort, { once: true });
@@ -919,10 +932,11 @@ class CommandCodeAcpWorker {
             ? promptResult.stopReason
             : "end_turn";
         if (rawStopReason === "cancelled") {
-          this.settleStep(session, step, {
-            ok: false,
-            error: new CommandCodeAcpError("Command Code ACP turn was cancelled.", 502, "acp_cancelled"),
-          });
+          this.rejectStep(
+            session,
+            step,
+            new CommandCodeAcpError("Command Code ACP turn was cancelled.", 502, "acp_cancelled")
+          );
           void this.closeSession(session.sessionId);
           return;
         }
@@ -946,22 +960,19 @@ class CommandCodeAcpWorker {
         this.lastActivityAt = Date.now();
         this.scheduleSessionIdleTimer(session);
 
-        this.settleStep(session, step, {
-          ok: true,
-          value: {
-            text: step.text,
-            reasoning: step.reasoning,
-            toolCalls: [],
-            stopReason: rawStopReason,
-            usage,
-          },
+        this.resolveStep(session, step, {
+          text: step.text,
+          reasoning: step.reasoning,
+          toolCalls: [],
+          stopReason: rawStopReason,
+          usage,
         });
       })
       .catch((error) => {
         session.promptInFlight = false;
         const step = session.activeStep;
         if (step) {
-          this.settleStep(session, step, { ok: false, error: classifyCommandCodeAcpError(error) });
+          this.rejectStep(session, step, classifyCommandCodeAcpError(error));
         }
         void this.closeSession(session.sessionId);
       });
@@ -997,14 +1008,11 @@ class CommandCodeAcpWorker {
     this.lastActivityAt = Date.now();
     this.scheduleSessionIdleTimer(session);
 
-    this.settleStep(session, step, {
-      ok: true,
-      value: {
-        text: step.text,
-        reasoning: step.reasoning,
-        toolCalls: batch,
-        stopReason: "tool_calls",
-      },
+    this.resolveStep(session, step, {
+      text: step.text,
+      reasoning: step.reasoning,
+      toolCalls: batch,
+      stopReason: "tool_calls",
     });
   }
 
@@ -1284,10 +1292,11 @@ class CommandCodeAcpWorker {
       session.idleTimer = null;
     }
     if (session.activeStep && !session.activeStep.settled) {
-      this.settleStep(session, session.activeStep, {
-        ok: false,
-        error: new CommandCodeAcpError("Command Code ACP session closed", 502, "acp_closed"),
-      });
+      this.rejectStep(
+        session,
+        session.activeStep,
+        new CommandCodeAcpError("Command Code ACP session closed", 502, "acp_closed")
+      );
     }
     if (session.promptInFlight && !this.dead) {
       this.notify("session/cancel", { sessionId });
@@ -1346,7 +1355,7 @@ class CommandCodeAcpWorker {
         session.idleTimer = null;
       }
       if (session.activeStep && !session.activeStep.settled) {
-        this.settleStep(session, session.activeStep, { ok: false, error });
+        this.rejectStep(session, session.activeStep, error);
       }
       if (session.bridge) {
         void session.bridge.close().catch(() => undefined);
