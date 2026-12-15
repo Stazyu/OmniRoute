@@ -19,7 +19,9 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
+import { getRegisteredDataDir } from "../utils/registeredDataDir.ts";
 import {
   extractBridgedToolName,
   startCommandCodeMcpBridge,
@@ -27,7 +29,12 @@ import {
   type CommandCodeBridgeTool,
   type CommandCodeMcpBridgeHandle,
 } from "./commandCodeAcpMcpBridge.ts";
-import { resolveCommandCodeCliBinary } from "./commandCodeTransport.ts";
+import {
+  resolveCommandCodeCliBinary,
+  resolveCommandCodeCliVersion,
+} from "./commandCodeTransport.ts";
+
+const execFileAsync = promisify(execFile);
 
 export type CommandCodeAcpEffort = "default" | "off" | "low" | "high" | "max";
 
@@ -140,6 +147,86 @@ function configuredMs(envName: string, fallback: number): number {
   if (!raw) return fallback;
   const parsed = Number.parseInt(raw, 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+let installedVersionTag: string | null = null;
+let installedVersionBin: string | null = null;
+let installingVersionPromise: Promise<string | null> | null = null;
+
+function runtimeInstallDir(): string {
+  const base =
+    getRegisteredDataDir() ||
+    process.env.DATA_DIR?.trim() ||
+    path.join(os.homedir(), ".omniroute");
+  return path.join(base, "cmdc-cli");
+}
+
+function installedBinaryPath(installDir: string): string {
+  const binName = process.platform === "win32" ? "cmdc.cmd" : "cmdc";
+  return path.join(installDir, "node_modules", ".bin", binName);
+}
+
+/**
+ * Resolve the `cmdc` binary to spawn. When `COMMAND_CODE_CLI_PATH` is unset and
+ * `COMMAND_CODE_CLI_VERSION` is set (e.g. `latest` or `1.97.0`), installs that
+ * version once per process into `$DATA_DIR/cmdc-cli` (no shell interpolation).
+ */
+async function ensureCommandCodeCliBinary(timeoutMs: number): Promise<string> {
+  const explicitPath = process.env.COMMAND_CODE_CLI_PATH?.trim();
+  if (explicitPath) return explicitPath;
+
+  const requestedVersion = resolveCommandCodeCliVersion();
+  if (!requestedVersion || spawnOverrideForTesting) {
+    return resolveCommandCodeCliBinary();
+  }
+
+  if (
+    installedVersionTag === requestedVersion &&
+    installedVersionBin &&
+    fs.existsSync(installedVersionBin)
+  ) {
+    return installedVersionBin;
+  }
+
+  if (!installingVersionPromise) {
+    installingVersionPromise = (async () => {
+      const installDir = runtimeInstallDir();
+      await fs.promises.mkdir(installDir, { recursive: true });
+      const npmBin = process.platform === "win32" ? "npm.cmd" : "npm";
+      const npmArgs = [
+        "install",
+        "--prefix",
+        installDir,
+        "--ignore-scripts",
+        "--no-audit",
+        "--no-fund",
+        `command-code@${requestedVersion}`,
+      ];
+      if (process.platform === "win32") {
+        await execFileAsync(process.env.ComSpec || "cmd.exe", ["/d", "/s", "/c", npmBin, ...npmArgs], {
+          timeout: Math.max(timeoutMs, 120_000),
+          windowsHide: true,
+        });
+      } else {
+        await execFileAsync(npmBin, npmArgs, {
+          timeout: Math.max(timeoutMs, 120_000),
+          windowsHide: true,
+        });
+      }
+      const binPath = installedBinaryPath(installDir);
+      if (!fs.existsSync(binPath)) return null;
+      installedVersionTag = requestedVersion;
+      installedVersionBin = binPath;
+      return binPath;
+    })()
+      .catch(() => null)
+      .finally(() => {
+        installingVersionPromise = null;
+      });
+  }
+
+  const resolved = await installingVersionPromise;
+  return resolved || resolveCommandCodeCliBinary();
 }
 
 function authKeyForApiKey(apiKey?: string): string {
@@ -343,7 +430,7 @@ class CommandCodeAcpWorker {
   ): Promise<void> {
     const workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "omniroute-cmdc-acp-"));
     this.workspace = workspace;
-    const binary = resolveCommandCodeCliBinary();
+    const binary = await ensureCommandCodeCliBinary(timeoutMs);
 
     let spawnEnv: NodeJS.ProcessEnv | undefined;
     if (this.apiKey) {

@@ -16,6 +16,8 @@ const { testCommandCodeAcpConnection } =
 const { buildInferenceEnvCredentials } = await import("../../src/lib/providers/envApiKey.ts");
 const { __setCommandCodeAcpHealthProbeForTesting } =
   await import("../../open-sse/services/commandCodeAcpClient.ts");
+const { isValidCommandCodeCliVersion, resolveCommandCodeCliVersion } =
+  await import("../../open-sse/services/commandCodeTransport.ts");
 const core = await import("../../src/lib/db/core.ts");
 
 const previousTransportEnv = process.env.COMMAND_CODE_CLI_TRANSPORT;
@@ -195,7 +197,23 @@ test("validateCommandCodeProvider and testCommandCodeAcpConnection forward Dashb
   assert.deepEqual(seenKeys, ["cc_go_dashboard_key", "cc_go_connection_key"]);
 });
 
-test("Dockerfile opt-in OMNIROUTE_INSTALL_CMDC pins command-code and fork-ci-ghcr enables it", () => {
+test("resolveCommandCodeCliVersion validates latest, next, and semver tags while rejecting unsafe input", () => {
+  assert.equal(resolveCommandCodeCliVersion({}), null);
+  assert.equal(resolveCommandCodeCliVersion({ COMMAND_CODE_CLI_VERSION: "latest" }), "latest");
+  assert.equal(resolveCommandCodeCliVersion({ COMMAND_CODE_CLI_VERSION: "next" }), "next");
+  assert.equal(resolveCommandCodeCliVersion({ COMMAND_CODE_CLI_VERSION: "1.96.2" }), "1.96.2");
+  assert.equal(
+    resolveCommandCodeCliVersion({ COMMAND_CODE_CLI_VERSION: "1.97.0-beta.1" }),
+    "1.97.0-beta.1"
+  );
+  assert.equal(isValidCommandCodeCliVersion("1.96.2; rm -rf /"), false);
+  assert.equal(
+    resolveCommandCodeCliVersion({ COMMAND_CODE_CLI_VERSION: "file:../evil" }),
+    null
+  );
+});
+
+test("Dockerfile opt-in OMNIROUTE_INSTALL_CMDC defaults to latest with env override and fork-ci-ghcr enables it", () => {
   const repoRoot = path.resolve(import.meta.dirname, "../..");
   const dockerfile = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
   const forkCi = fs.readFileSync(
@@ -203,10 +221,12 @@ test("Dockerfile opt-in OMNIROUTE_INSTALL_CMDC pins command-code and fork-ci-ghc
     "utf8"
   );
   assert.match(dockerfile, /ARG OMNIROUTE_INSTALL_CMDC=0/);
+  assert.match(dockerfile, /ARG OMNIROUTE_CMDC_VERSION=latest/);
   assert.match(
     dockerfile,
-    /npm install -g --ignore-scripts --no-audit --no-fund command-code@\d+\.\d+\.\d+/
+    /npm install -g --ignore-scripts --no-audit --no-fund "command-code@\$\{OMNIROUTE_CMDC_VERSION\}"/
   );
   assert.match(dockerfile, /\/home\/node\/\.commandcode/);
   assert.match(forkCi, /OMNIROUTE_INSTALL_CMDC=1/);
+  assert.match(forkCi, /OMNIROUTE_CMDC_VERSION=/);
 });

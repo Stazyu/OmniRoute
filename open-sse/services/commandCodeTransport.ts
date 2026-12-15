@@ -69,10 +69,28 @@ export function isCommandCodeAcpConnection(
   );
 }
 
+const VALID_CLI_VERSION_RE = /^(?:latest|next|[0-9]{1,4}\.[0-9]{1,4}\.[0-9]{1,4}(?:-[a-zA-Z0-9.-]{1,32})?)$/;
+
 /**
  * Resolve the executable name/path for the Command Code CLI (`cmdc`).
  */
 export function resolveCommandCodeCliBinary(env: NodeJS.ProcessEnv = process.env): string {
   const override = env.COMMAND_CODE_CLI_PATH?.trim();
   return override && override.length > 0 ? override : "cmdc";
+}
+
+/**
+ * Validate a runtime `command-code` npm version/tag override (`latest`, `next`, or semver).
+ */
+export function isValidCommandCodeCliVersion(value: string): boolean {
+  return VALID_CLI_VERSION_RE.test(value.trim());
+}
+
+/**
+ * Optional runtime version/tag override (`COMMAND_CODE_CLI_VERSION`), or `null` when unset/invalid.
+ */
+export function resolveCommandCodeCliVersion(env: NodeJS.ProcessEnv = process.env): string | null {
+  const raw = env.COMMAND_CODE_CLI_VERSION?.trim();
+  if (!raw || !isValidCommandCodeCliVersion(raw)) return null;
+  return raw;
 }
