@@ -230,3 +230,58 @@ test("Dockerfile opt-in OMNIROUTE_INSTALL_CMDC defaults to latest with env overr
   assert.match(forkCi, /OMNIROUTE_INSTALL_CMDC=1/);
   assert.match(forkCi, /OMNIROUTE_CMDC_VERSION=/);
 });
+
+test("COMMAND_CODE_CLI_TRANSPORT toggles Go-plan key validation between HTTP /v1/generate and ACP", async () => {
+  const prevFetch = globalThis.fetch;
+  const httpUrls: string[] = [];
+  let acpProbeCalls = 0;
+
+  __setCommandCodeAcpHealthProbeForTesting(async () => {
+    acpProbeCalls += 1;
+    return { valid: true, error: null, version: "1.96.2", modelCount: 115 };
+  });
+
+  globalThis.fetch = async (url) => {
+    const urlStr = String(url);
+    httpUrls.push(urlStr);
+    if (urlStr.includes("/provider/v1/chat/completions")) {
+      return new Response(JSON.stringify({ error: { code: "upgrade_required" } }), {
+        status: 403,
+        headers: { "Content-Type": "application/json" },
+      });
+    }
+    if (urlStr.includes("/v1/generate")) {
+      return new Response("ok", { status: 200 });
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  try {
+    process.env.COMMAND_CODE_CLI_TRANSPORT = "http";
+    const httpValidation = await validateCommandCodeProvider({ apiKey: "cc_go_plan_key" });
+    assert.deepEqual(httpValidation, {
+      valid: true,
+      error: null,
+      method: "command_code_generate",
+    });
+    assert.equal(acpProbeCalls, 0);
+    assert.equal(httpUrls.length, 2);
+    assert.ok(httpUrls[1].includes("/v1/generate"));
+
+    httpUrls.length = 0;
+    process.env.COMMAND_CODE_CLI_TRANSPORT = "acp";
+    const acpValidation = await validateCommandCodeProvider({
+      apiKey: "cc_go_plan_key",
+      allowLocalSpawn: true,
+    });
+    assert.deepEqual(acpValidation, {
+      valid: true,
+      error: null,
+      method: "command_code_acp",
+    });
+    assert.equal(acpProbeCalls, 1);
+    assert.equal(httpUrls.length, 0);
+  } finally {
+    globalThis.fetch = prevFetch;
+  }
+});

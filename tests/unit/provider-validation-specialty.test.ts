@@ -2207,7 +2207,7 @@ test("validateCommandCodeProvider sends Command Code probe URL, headers, and fla
   assert.deepEqual(result, { valid: true, error: null });
   assert.equal(calls.length, 1);
   // Probe targets the documented /provider/v1/chat/completions endpoint, not
-  // the CLI-only /alpha/generate (#10265).
+  // the CLI-only /v1/generate (#10265).
   assert.equal(calls[0].url, "https://api.commandcode.ai/provider/v1/chat/completions");
   assert.equal(calls[0].method, "POST");
   assert.equal(calls[0].headers.Authorization, "Bearer cc_test_key");
@@ -2245,6 +2245,68 @@ test("validateCommandCodeProvider rejects auth failures and provider outages", a
     valid: false,
     error: "Provider unavailable (500)",
   });
+});
+
+test("validateCommandCodeProvider falls back to /v1/generate when /provider/v1 returns 403 (Go plan)", async () => {
+  const calls: Array<{
+    url: string;
+    headers: Record<string, string>;
+    body: Record<string, unknown>;
+  }> = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const urlStr = String(url);
+    calls.push({
+      url: urlStr,
+      headers: toPlainHeaders(init.headers),
+      body: JSON.parse(String(init.body)) as Record<string, unknown>,
+    });
+
+    if (urlStr.includes("/provider/v1/chat/completions")) {
+      return new Response(
+        JSON.stringify({
+          error: {
+            message: "The $1 Go plan can only be used in the Command Code harness.",
+            type: "permission_error",
+            code: "upgrade_required",
+          },
+        }),
+        { status: 403, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    if (urlStr.includes("/v1/generate")) {
+      return new Response("ok", { status: 200 });
+    }
+
+    return new Response("Not found", { status: 404 });
+  };
+
+  const result = await validateCommandCodeProvider({
+    apiKey: "cc_go_plan_key",
+  });
+
+  assert.equal(result.valid, true);
+  assert.equal(result.error, null);
+  assert.equal(result.method, "command_code_generate");
+  assert.equal(calls.length, 2);
+  assert.ok(calls[0].url.includes("/provider/v1/chat/completions"));
+  assert.ok(calls[1].url.includes("/v1/generate"));
+  assert.equal(calls[1].headers["x-cli-environment"], "production");
+  assert.equal(calls[1].headers["x-command-code-version"], "1.96.1");
+  assert.equal(calls[1].headers["User-Agent"], "cli");
+  const config = calls[1].body.config as Record<string, unknown>;
+  assert.equal(config.environment, "external");
+  // /v1/generate validates the complete config envelope; a partial config is a 400.
+  assert.equal(typeof config.workingDir, "string");
+  assert.equal(typeof config.date, "string");
+  assert.ok(Array.isArray(config.structure));
+  assert.equal(typeof config.isGitRepo, "boolean");
+  assert.equal(typeof config.currentBranch, "string");
+  assert.equal(typeof config.mainBranch, "string");
+  assert.equal(typeof config.gitStatus, "string");
+  assert.ok(Array.isArray(config.recentCommits));
+  assert.equal(typeof calls[1].body.permissionMode, "string");
+  assert.equal(typeof calls[1].body.threadId, "string");
 });
 
 // ─── claude-web validator ────────────────────────────────────────────────────

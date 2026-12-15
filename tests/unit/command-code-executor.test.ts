@@ -164,7 +164,7 @@ function captureFetch(body: Record<string, unknown>) {
 }
 
 /**
- * Drive the executor through the 404 -> /alpha/generate fallback and return the
+ * Drive the executor through the 403 -> /v1/generate fallback and return the
  * Chat-shaped `params` the CLI endpoint actually received.
  */
 async function captureCliFallback(body: Record<string, unknown>) {
@@ -174,8 +174,8 @@ async function captureCliFallback(body: Record<string, unknown>) {
     cliCalls.push({ url: urlStr, body: JSON.parse(String(init.body)) });
     if (urlStr.includes("/provider/v1/responses")) {
       return new Response(
-        JSON.stringify({ error: { message: "model_not_found", code: "model_not_found" } }),
-        { status: 404, headers: { "Content-Type": "application/json" } }
+        JSON.stringify({ error: { message: "upgrade_required", code: "upgrade_required" } }),
+        { status: 403, headers: { "Content-Type": "application/json" } }
       );
     }
     const cliSse =
@@ -193,7 +193,7 @@ async function captureCliFallback(body: Record<string, unknown>) {
     body,
   });
 
-  const cli = cliCalls.find((c) => c.url.includes("/alpha/generate"));
+  const cli = cliCalls.find((c) => c.url.includes("/v1/generate"));
   assert.ok(cli, "expected the CLI fallback to fire");
   return cli.body.params as Record<string, unknown>;
 }
@@ -215,7 +215,7 @@ test("Command Code provider catalog has pinned models and alias lookup", () => {
   assert.equal(entry.executor, "command-code");
   assert.equal(entry.baseUrl, "https://api.commandcode.ai");
   // Chat targets the documented /provider/v1/chat/completions endpoint, NOT the
-  // CLI-only /alpha/generate endpoint (#10265).
+  // CLI-only /v1/generate endpoint (#10265).
   assert.equal(entry.chatPath, "/provider/v1/chat/completions");
   assert.deepEqual(
     entry.models.map((model) => model.id),
@@ -398,7 +398,7 @@ test("Command Code executor clamps an oversized max_output_tokens on the Respons
   assert.equal(posted.max_output_tokens, 200000);
 });
 
-test("Command Code /alpha/generate fallback projects a Responses-shaped body onto messages", async () => {
+test("Command Code /v1/generate fallback projects a Responses-shaped body onto messages", async () => {
   const calls: Array<{ url: string; body: Record<string, unknown> }> = [];
   globalThis.fetch = async (url, init = {}) => {
     const urlStr = String(url);
@@ -406,8 +406,8 @@ test("Command Code /alpha/generate fallback projects a Responses-shaped body ont
 
     if (urlStr.includes("/provider/v1/responses")) {
       return new Response(
-        JSON.stringify({ error: { message: "model_not_found", code: "model_not_found" } }),
-        { status: 404, headers: { "Content-Type": "application/json" } }
+        JSON.stringify({ error: { message: "upgrade_required", code: "upgrade_required" } }),
+        { status: 403, headers: { "Content-Type": "application/json" } }
       );
     }
     const cliSse =
@@ -431,8 +431,8 @@ test("Command Code /alpha/generate fallback projects a Responses-shaped body ont
 
   assert.equal(calls.length, 2);
   const cli = calls[1];
-  assert.ok(cli.url.includes("/alpha/generate"), `expected CLI fallback, got ${cli.url}`);
-  // A Responses request has no `messages`; the /alpha/generate surface nests its
+  assert.ok(cli.url.includes("/v1/generate"), `expected CLI fallback, got ${cli.url}`);
+  // A Responses request has no `messages`; the /v1/generate surface nests its
   // Chat-shaped payload under `params`. The fallback must project `input` onto
   // `params.messages`, never send an empty list.
   const params = cli.body.params as Record<string, unknown>;
@@ -445,7 +445,7 @@ test("Command Code /alpha/generate fallback projects a Responses-shaped body ont
   assert.equal(params.max_tokens, 256);
 });
 
-test("Command Code /alpha/generate fallback projects Responses tool items onto Chat tool_calls", async () => {
+test("Command Code /v1/generate fallback projects Responses tool items onto Chat tool_calls", async () => {
   const cliBody = await captureCliFallback({
     input: [
       { role: "user", content: "What is 2+2?" },
@@ -469,7 +469,7 @@ test("Command Code /alpha/generate fallback projects Responses tool items onto C
   assert.match(JSON.stringify(sent[2]), /"4"/);
 });
 
-test("Command Code /alpha/generate fallback maps Responses instructions onto system", async () => {
+test("Command Code /v1/generate fallback maps Responses instructions onto system", async () => {
   const cliBody = await captureCliFallback({
     instructions: "You are terse.",
     input: [{ role: "user", content: "Hi" }],
@@ -477,7 +477,7 @@ test("Command Code /alpha/generate fallback maps Responses instructions onto sys
   assert.match(String(cliBody.system), /You are terse\./);
 });
 
-test("Command Code /alpha/generate fallback merges consecutive Responses function_calls into one turn", async () => {
+test("Command Code /v1/generate fallback merges consecutive Responses function_calls into one turn", async () => {
   const cliBody = await captureCliFallback({
     input: [
       { role: "user", content: "Add these" },
@@ -511,14 +511,14 @@ test("Command Code executor treats a body carrying both input and messages as ch
   assert.equal(calls[0].url, "https://api.commandcode.ai/provider/v1/chat/completions");
 });
 
-test("Command Code /alpha/generate fallback skips a Responses body with no faithful CLI form", async () => {
+test("Command Code /v1/generate fallback skips a Responses body with no faithful CLI form", async () => {
   const calls: string[] = [];
   globalThis.fetch = async (url) => {
     const urlStr = String(url);
     calls.push(urlStr);
     return new Response(
-      JSON.stringify({ error: { message: "model_not_found", code: "model_not_found" } }),
-      { status: 404, headers: { "Content-Type": "application/json" } }
+      JSON.stringify({ error: { message: "upgrade_required", code: "upgrade_required" } }),
+      { status: 403, headers: { "Content-Type": "application/json" } }
     );
   };
 
@@ -538,10 +538,10 @@ test("Command Code /alpha/generate fallback skips a Responses body with no faith
     },
   });
 
-  assert.equal(calls.length, 1, "must not replay a mangled body to /alpha/generate");
+  assert.equal(calls.length, 1, "must not replay a mangled body to /v1/generate");
   assert.ok(calls[0].includes("/provider/v1/responses"));
   // The upstream error surfaces rather than being masked by a broken fallback.
-  assert.equal(response.status, 404);
+  assert.equal(response.status, 403);
 });
 
 test("Command Code executor floors a tiny muse-spark max_output_tokens on the Responses path", async () => {
@@ -859,36 +859,7 @@ test("Command Code stream preserves the upstream OpenAI usage chunk (passthrough
   assert.ok(text.includes("data: [DONE]"));
 });
 
-for (const stream of [false, true]) {
-  test(`Command Code preserves the Go plan denial on v1 (stream=${stream})`, async () => {
-    const calls: string[] = [];
-    const denial = {
-      error: {
-        message: "The $1 Go plan can only be used in the Command Code harness.",
-        type: "permission_error",
-        code: "upgrade_required",
-      },
-    };
-    globalThis.fetch = async (url) => {
-      calls.push(String(url));
-      return Response.json(denial, { status: 403, headers: { "x-request-id": "go-denied" } });
-    };
-
-    const { response } = await new CommandCodeExecutor().execute({
-      model: "deepseek/deepseek-v4.1-flash",
-      stream,
-      credentials: { apiKey: "cc_go_plan_key" },
-      body: { messages: [{ role: "user", content: "Hi" }] },
-    });
-
-    assert.deepEqual(calls, ["https://api.commandcode.ai/provider/v1/chat/completions"]);
-    assert.equal(response.status, 403);
-    assert.equal(response.headers.get("x-request-id"), "go-denied");
-    assert.deepEqual(await response.json(), denial);
-  });
-}
-
-test("Command Code executor falls back to /alpha/generate on 404 (model missing from Provider API) for streaming", async () => {
+test("Command Code executor falls back to /v1/generate on 403 (e.g. Go plan without Provider API access) for streaming", async () => {
   const calls: Array<{
     url: string;
     headers: Record<string, string>;
@@ -906,16 +877,16 @@ test("Command Code executor falls back to /alpha/generate on 404 (model missing 
       return new Response(
         JSON.stringify({
           error: {
-            message: "Model not found on Provider API.",
-            type: "invalid_request_error",
-            code: "model_not_found",
+            message: "The $1 Go plan can only be used in the Command Code harness.",
+            type: "permission_error",
+            code: "upgrade_required",
           },
         }),
-        { status: 404, headers: { "Content-Type": "application/json" } }
+        { status: 403, headers: { "Content-Type": "application/json" } }
       );
     }
 
-    if (urlStr.includes("/alpha/generate")) {
+    if (urlStr.includes("/v1/generate")) {
       const cliSse =
         'data: {"type":"text-delta","text":"Hello from CLI fallback"}\n\n' +
         'data: {"type":"finish","finishReason":"stop","usage":{"inputTokens":5,"outputTokens":4,"totalTokens":9}}\n\n';
@@ -937,67 +908,85 @@ test("Command Code executor falls back to /alpha/generate on 404 (model missing 
     body: { messages: [{ role: "user", content: "Hi" }] },
   });
 
-  assert.equal(calls.length, 2, "probed /provider/v1 first, then fell back to /alpha/generate");
+  assert.equal(calls.length, 2, "probed /provider/v1 first, then fell back to /v1/generate");
   assert.ok(calls[0].url.includes("/provider/v1/chat/completions"));
-  assert.ok(calls[1].url.includes("/alpha/generate"));
+  assert.ok(calls[1].url.includes("/v1/generate"));
   assert.equal(calls[1].headers["x-cli-environment"], "production");
-  assert.equal(calls[1].headers["x-command-code-version"], "1.88.0");
-  assert.equal((calls[1].body.config as Record<string, unknown>).environment, "external");
+  assert.equal(calls[1].headers["x-command-code-version"], "1.96.1");
+  assert.equal(calls[1].headers["User-Agent"], "cli");
+  const config = calls[1].body.config as Record<string, unknown>;
+  assert.equal(config.environment, "external");
+  // /v1/generate requires the complete config envelope; a partial config is a 400.
+  assert.equal(typeof config.workingDir, "string");
+  assert.equal(typeof config.date, "string");
+  assert.ok(Array.isArray(config.structure));
+  assert.equal(typeof config.isGitRepo, "boolean");
+  assert.equal(typeof config.currentBranch, "string");
+  assert.equal(typeof config.mainBranch, "string");
+  assert.equal(typeof config.gitStatus, "string");
+  assert.ok(Array.isArray(config.recentCommits));
 
-  assert.ok(url.includes("/alpha/generate"));
+  assert.ok(url.includes("/v1/generate"));
   assert.equal(headers["x-cli-environment"], "production");
   const text = await response.text();
   assert.ok(text.includes("Hello from CLI fallback"));
   assert.ok(text.includes("data: [DONE]"));
 });
 
-test("Command Code executor falls back to /alpha/generate on 404 (model missing from Provider API) for non-stream JSON", async () => {
-  const calls: string[] = [];
-  globalThis.fetch = async (url) => {
-    const urlStr = String(url);
-    calls.push(urlStr);
+test("Command Code executor falls back to /v1/generate on 403 (Go plan) and 404 for non-stream JSON", async () => {
+  for (const primaryStatus of [403, 404]) {
+    const calls: string[] = [];
+    globalThis.fetch = async (url) => {
+      const urlStr = String(url);
+      calls.push(urlStr);
 
-    if (urlStr.includes("/provider/v1/chat/completions")) {
-      return new Response(
-        JSON.stringify({ error: { message: "model_not_found", code: "model_not_found" } }),
-        { status: 404, headers: { "Content-Type": "application/json" } }
-      );
-    }
+      if (urlStr.includes("/provider/v1/chat/completions")) {
+        return new Response(
+          JSON.stringify({
+            error: {
+              message: primaryStatus === 403 ? "upgrade_required" : "model_not_found",
+              code: primaryStatus === 403 ? "upgrade_required" : "model_not_found",
+            },
+          }),
+          { status: primaryStatus, headers: { "Content-Type": "application/json" } }
+        );
+      }
 
-    if (urlStr.includes("/alpha/generate")) {
-      const cliSse =
-        'data: {"type":"text-delta","text":"Non-stream answer"}\n\n' +
-        'data: {"type":"finish","finishReason":"stop","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}\n\n';
-      return new Response(cliSse, {
-        status: 200,
-        headers: { "Content-Type": "text/event-stream" },
-      });
-    }
+      if (urlStr.includes("/v1/generate")) {
+        const cliSse =
+          'data: {"type":"text-delta","text":"Non-stream answer"}\n\n' +
+          'data: {"type":"finish","finishReason":"stop","usage":{"inputTokens":3,"outputTokens":2,"totalTokens":5}}\n\n';
+        return new Response(cliSse, {
+          status: 200,
+          headers: { "Content-Type": "text/event-stream" },
+        });
+      }
 
-    return new Response("Not found", { status: 404 });
-  };
+      return new Response("Not found", { status: 404 });
+    };
 
-  const { response } = await (
-    await getExecutor("command-code")
-  ).execute({
-    model: "gpt-5.4",
-    stream: false,
-    credentials: { apiKey: "cc_go_plan_key" },
-    body: { messages: [{ role: "user", content: "Hi" }] },
-  });
+    const { response } = await (
+      await getExecutor("command-code")
+    ).execute({
+      model: "gpt-5.4",
+      stream: false,
+      credentials: { apiKey: "cc_go_plan_key" },
+      body: { messages: [{ role: "user", content: "Hi" }] },
+    });
 
-  assert.equal(calls.length, 2);
-  const json = (await response.json()) as Record<string, unknown>;
-  assert.equal(json.object, "chat.completion");
-  const choices = json.choices as Array<{ message: { content: string } }>;
-  assert.equal(choices[0].message.content, "Non-stream answer");
-  const usage = json.usage as { total_tokens: number };
-  assert.equal(usage.total_tokens, 5);
+    assert.equal(calls.length, 2, `status ${primaryStatus} should fall back to /v1/generate`);
+    const json = (await response.json()) as Record<string, unknown>;
+    assert.equal(json.object, "chat.completion");
+    const choices = json.choices as Array<{ message: { content: string } }>;
+    assert.equal(choices[0].message.content, "Non-stream answer");
+    const usage = json.usage as { total_tokens: number };
+    assert.equal(usage.total_tokens, 5);
+  }
 });
 
-// Simulates a model missing from /provider/v1/chat/completions (404), so the executor
-// falls back to /alpha/generate, whose CLI SSE stream is built from `cliLines`.
-function cliFallbackFetch(cliLines: unknown[]) {
+// Simulates a Go-plan key: /provider/v1/chat/completions answers 403 and the executor
+// falls back to /v1/generate, whose CLI SSE stream is built from `cliLines`.
+function goPlanFallbackFetch(cliLines: unknown[]) {
   const calls: string[] = [];
   globalThis.fetch = async (url) => {
     const urlStr = String(url);
@@ -1005,12 +994,12 @@ function cliFallbackFetch(cliLines: unknown[]) {
 
     if (urlStr.includes("/provider/v1/chat/completions")) {
       return new Response(
-        JSON.stringify({ error: { message: "model_not_found", code: "model_not_found" } }),
-        { status: 404, headers: { "Content-Type": "application/json" } }
+        JSON.stringify({ error: { message: "upgrade_required", code: "upgrade_required" } }),
+        { status: 403, headers: { "Content-Type": "application/json" } }
       );
     }
 
-    if (urlStr.includes("/alpha/generate")) {
+    if (urlStr.includes("/v1/generate")) {
       const cliSse = cliLines.map((line) => `data: ${JSON.stringify(line)}\n\n`).join("");
       return new Response(cliSse, {
         status: 200,
@@ -1023,8 +1012,8 @@ function cliFallbackFetch(cliLines: unknown[]) {
   return calls;
 }
 
-test("Command Code /alpha/generate fallback: reasoning-only output falls back to reasoning as content (non-stream) (#10986)", async () => {
-  const calls = cliFallbackFetch([
+test("Command Code /v1/generate fallback: reasoning-only output falls back to reasoning as content (non-stream) (#10986)", async () => {
+  const calls = goPlanFallbackFetch([
     { type: "reasoning-delta", text: "The user wants 79874+93658. " },
     { type: "reasoning-delta", text: "That equals 173532." },
     {
@@ -1051,8 +1040,8 @@ test("Command Code /alpha/generate fallback: reasoning-only output falls back to
     },
   });
 
-  assert.equal(calls.length, 2, "probed /provider/v1 first, then fell back to /alpha/generate");
-  assert.ok(url.includes("/alpha/generate"));
+  assert.equal(calls.length, 2, "probed /provider/v1 first, then fell back to /v1/generate");
+  assert.ok(url.includes("/v1/generate"));
   const json = (await response.json()) as {
     choices: Array<{
       message: { content: string; reasoning_content?: string };
@@ -1071,8 +1060,8 @@ test("Command Code /alpha/generate fallback: reasoning-only output falls back to
   assert.equal(json.usage.completion_tokens_details.reasoning_tokens, 61);
 });
 
-test("Command Code /alpha/generate fallback: reasoning-only output emits a content delta chunk when streaming (#10986)", async () => {
-  const calls = cliFallbackFetch([
+test("Command Code /v1/generate fallback: reasoning-only output emits a content delta chunk when streaming (#10986)", async () => {
+  const calls = goPlanFallbackFetch([
     { type: "reasoning-delta", text: "The result is 173532." },
     { type: "finish", finishReason: "stop" },
   ]);
@@ -1086,8 +1075,8 @@ test("Command Code /alpha/generate fallback: reasoning-only output emits a conte
     body: { messages: [{ role: "user", content: "Calcular 79874+93658" }] },
   });
 
-  assert.equal(calls.length, 2, "probed /provider/v1 first, then fell back to /alpha/generate");
-  assert.ok(url.includes("/alpha/generate"));
+  assert.equal(calls.length, 2, "probed /provider/v1 first, then fell back to /v1/generate");
+  assert.ok(url.includes("/v1/generate"));
   const sse = await response.text();
   assert.match(sse, /data: \[DONE\]/);
   const chunks = parseSsePayloads(sse);
@@ -1106,13 +1095,13 @@ test("Command Code /alpha/generate fallback: reasoning-only output emits a conte
   assert.equal(chunks[finishIndex].choices[0].finish_reason, "stop");
 });
 
-test("Command Code executor surfaces fallback error when both /provider/v1 and /alpha/generate fail", async () => {
+test("Command Code executor surfaces fallback error when both /provider/v1 and /v1/generate fail", async () => {
   globalThis.fetch = async (url) => {
     const urlStr = String(url);
     if (urlStr.includes("/provider/v1/chat/completions")) {
-      return new Response("not found", { status: 404 });
+      return new Response("forbidden", { status: 403 });
     }
-    if (urlStr.includes("/alpha/generate")) {
+    if (urlStr.includes("/v1/generate")) {
       return new Response("insufficient credits on fallback", { status: 400 });
     }
     return new Response("error", { status: 500 });

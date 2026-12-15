@@ -1,14 +1,15 @@
 /**
  * Transport resolver for Command Code (`http` vs opt-in local `acp` via `cmdc acp`).
  *
- * HTTP (`/provider/v1/chat/completions`) remains the default for all Command Code
- * connections. Opting in to `acp` drives the operator's locally installed and
- * authenticated `cmdc` CLI over stdio ACP — enabling Go plan usage through
- * OmniRoute's `/v1/chat/completions`, `/v1/responses`, and `/v1/messages` routes.
+ * HTTP (`/provider/v1/*` with `/v1/generate` CLI fallback on 403/404 for Go plans)
+ * remains the default for all Command Code connections. Opting in to `acp` drives
+ * the operator's locally installed and authenticated `cmdc` CLI over stdio ACP —
+ * giving Go plan users a choice between direct HTTP and local ACP via env or
+ * per-connection configuration.
  *
- * Opt-in precedence:
+ * Precedence:
  *   1. Connection `providerSpecificData.transport` (`"acp"` or `"http"`) wins when stated.
- *   2. Deployment-wide env var `COMMAND_CODE_CLI_TRANSPORT=acp`.
+ *   2. Deployment-wide env var `COMMAND_CODE_CLI_TRANSPORT` (`"acp"` or `"http"`).
  *   3. Otherwise `"http"`.
  */
 
