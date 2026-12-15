@@ -68,6 +68,7 @@ import {
   type CodexPromptCacheKeyScopeValue,
   getClaudeCodeCompatibleRequestDefaults,
   providerText,
+  validationBadgeProps,
   validationErrorMessage,
   ERROR_TYPE_LABELS,
   formatTimeAgo,
@@ -570,10 +571,13 @@ export default function EditConnectionModal({
   // even on success, Vertex surfaces the failure reason next to the Save button.
   const applyValidationFeedback = (data: {
     valid?: boolean;
+    unsupported?: boolean;
     warning?: unknown;
     error?: unknown;
   }) => {
-    if (provider === "byteplus") setValidationWarning(validationErrorMessage(data.warning));
+    if (provider === "byteplus" || (data.unsupported && data.warning)) {
+      setValidationWarning(validationErrorMessage(data.warning));
+    }
     if (isVertex && !data.valid) setSaveError(validationErrorMessage(data.error));
   };
   const handleValidate = async () => {
@@ -596,7 +600,7 @@ export default function EditConnectionModal({
         body: validateRequestBody(formData.apiKey),
       });
       const data = await res.json();
-      setValidationResult(data.valid ? "success" : "failed");
+      setValidationResult(data.valid ? "success" : data.unsupported ? "unsupported" : "failed");
       applyValidationFeedback(data);
       if (
         data.valid &&
@@ -677,7 +681,8 @@ export default function EditConnectionModal({
       }
       if (!isOAuth && formData.apiKey) {
         let isValid = validationResult === "success";
-        if (!isValid) {
+        let isUnsupported = validationResult === "unsupported";
+        if (!isValid && !isUnsupported) {
           try {
             setValidating(true);
             setValidationResult(null);
@@ -688,8 +693,12 @@ export default function EditConnectionModal({
             });
             const data = await res.json();
             isValid = !!data.valid;
-            warning = provider === "byteplus" ? validationErrorMessage(data.warning) : null;
-            setValidationResult(isValid ? "success" : "failed");
+            isUnsupported = !!data.unsupported;
+            warning =
+              provider === "byteplus" || (isUnsupported && data.warning)
+                ? validationErrorMessage(data.warning)
+                : null;
+            setValidationResult(isValid ? "success" : isUnsupported ? "unsupported" : "failed");
             if (
               isValid &&
               data.providerSpecificData &&
@@ -704,7 +713,7 @@ export default function EditConnectionModal({
             setValidating(false);
           }
         }
-        if (isValid) {
+        if (isValid || isUnsupported) {
           updates.apiKey = isChatGptWebCodex
             ? JSON.stringify({
                 version: 1,
@@ -712,7 +721,7 @@ export default function EditConnectionModal({
                 ...(formData.runtimeKey.trim() ? { runtimeKey: formData.runtimeKey.trim() } : {}),
               })
             : formData.apiKey;
-          updates.testStatus = "active";
+          updates.testStatus = isValid ? "active" : "unknown";
           updates.lastError = null;
           updates.lastErrorAt = null;
           updates.lastErrorType = null;
@@ -1334,11 +1343,14 @@ export default function EditConnectionModal({
                 />
               </>
             )}
-            {validationResult && (
-              <Badge variant={validationResult === "success" ? "success" : "error"}>
-                {validationResult === "success" ? t("valid") : t("invalid")}
-              </Badge>
-            )}
+            {validationResult && (() => {
+              const badge = validationBadgeProps(validationResult);
+              return (
+                <Badge variant={badge.variant}>
+                  {providerText(t, badge.labelKey, badge.fallback)}
+                </Badge>
+              );
+            })()}
             <Button
               variant="ghost"
               size="sm"

@@ -92,6 +92,10 @@ test("validateCommandCodeProvider and validateProviderApiKey probe ACP locally a
   });
   assert.equal(remoteRes.valid, false);
   assert.equal(remoteRes.unsupported, true);
+  assert.match(
+    remoteRes.warning || "",
+    /unavailable from a remote connection.*save this key/i
+  );
   assert.match(remoteRes.error || "", /local caller/i);
   assert.equal(probeCalls, 0);
 
