@@ -167,3 +167,46 @@ test("buildInferenceEnvCredentials exposes headless command-code ACP when COMMAN
     null
   );
 });
+
+test("validateCommandCodeProvider and testCommandCodeAcpConnection forward Dashboard apiKey to ACP health probe", async () => {
+  const seenKeys: Array<string | undefined> = [];
+  __setCommandCodeAcpHealthProbeForTesting(async (opts) => {
+    seenKeys.push(opts?.apiKey);
+    return { valid: true, error: null, version: "1.96.2", modelCount: 115 };
+  });
+
+  const valRes = await validateCommandCodeProvider({
+    apiKey: "cc_go_dashboard_key",
+    providerSpecificData: { transport: "acp" },
+    allowLocalSpawn: true,
+  });
+  assert.equal(valRes.valid, true);
+
+  const testRes = await testCommandCodeAcpConnection(
+    {
+      id: "conn-1",
+      provider: "command-code",
+      apiKey: "cc_go_connection_key",
+      providerSpecificData: { transport: "acp" },
+    },
+    { allowLocalSpawn: true }
+  );
+  assert.equal(testRes?.valid, true);
+  assert.deepEqual(seenKeys, ["cc_go_dashboard_key", "cc_go_connection_key"]);
+});
+
+test("Dockerfile opt-in OMNIROUTE_INSTALL_CMDC pins command-code and fork-ci-ghcr enables it", () => {
+  const repoRoot = path.resolve(import.meta.dirname, "../..");
+  const dockerfile = fs.readFileSync(path.join(repoRoot, "Dockerfile"), "utf8");
+  const forkCi = fs.readFileSync(
+    path.join(repoRoot, ".github/workflows/fork-ci-ghcr.yml"),
+    "utf8"
+  );
+  assert.match(dockerfile, /ARG OMNIROUTE_INSTALL_CMDC=0/);
+  assert.match(
+    dockerfile,
+    /npm install -g --ignore-scripts --no-audit --no-fund command-code@\d+\.\d+\.\d+/
+  );
+  assert.match(dockerfile, /\/home\/node\/\.commandcode/);
+  assert.match(forkCi, /OMNIROUTE_INSTALL_CMDC=1/);
+});

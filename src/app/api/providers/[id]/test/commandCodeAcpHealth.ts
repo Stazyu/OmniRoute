@@ -29,6 +29,7 @@ export async function testCommandCodeAcpConnection(
   connection: {
     id?: unknown;
     provider?: unknown;
+    apiKey?: unknown;
     providerSpecificData?: unknown;
   },
   options: { allowLocalSpawn?: boolean } = {}
@@ -53,7 +54,8 @@ export async function testCommandCodeAcpConnection(
   }
 
   const startedAt = Date.now();
-  const probe = await probeCommandCodeAcpHealth({ timeoutMs: ACP_PROBE_TIMEOUT_MS });
+  const apiKey = typeof connection.apiKey === "string" ? connection.apiKey : undefined;
+  const probe = await probeCommandCodeAcpHealth({ timeoutMs: ACP_PROBE_TIMEOUT_MS, apiKey });
   const latencyMs = Date.now() - startedAt;
 
   if (probe.valid) {

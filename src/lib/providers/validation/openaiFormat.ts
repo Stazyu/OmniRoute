@@ -218,7 +218,9 @@ export async function validateCommandCodeProvider({
         error: "Command Code ACP validation requires a local caller.",
       };
     }
-    const probe = await probeCommandCodeAcpHealth();
+    const probe = await probeCommandCodeAcpHealth({
+      apiKey: typeof apiKey === "string" ? apiKey : undefined,
+    });
     return probe.valid
       ? { valid: true, error: null, method: "command_code_acp" }
       : {

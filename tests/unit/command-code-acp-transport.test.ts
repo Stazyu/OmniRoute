@@ -435,6 +435,71 @@ test("runCommandCodeAcpTurn enforces plan mode without tools, streams chunks, an
   assert.equal(sessionCounter, 2);
 });
 
+test("runCommandCodeAcpTurn isolates per-API-key Dashboard credentials via child env without leaking host HOME", async () => {
+  const spawns: Array<{ apiKey?: string; home?: string }> = [];
+
+  __setCommandCodeAcpSpawnForTesting((_binary, _args, options) => {
+    spawns.push({
+      apiKey: options.env?.COMMAND_CODE_API_KEY,
+      home: options.env?.HOME,
+    });
+    return createFakeAcpChild((msg, child) => {
+      const method = String(msg.method || "");
+      const id = msg.id;
+      if (method === "initialize") {
+        child.send({ jsonrpc: "2.0", id, result: { agentInfo: { version: "1.96.2" } } });
+      } else if (method === "session/new") {
+        child.send({
+          jsonrpc: "2.0",
+          id,
+          result: {
+            sessionId: "sess-isolated",
+            modes: { availableModes: [{ id: "plan" }] },
+            models: { currentModelId: "deepseek/deepseek-v4.1-flash" },
+          },
+        });
+      } else if (method === "session/set_mode" || method === "session/close") {
+        child.send({ jsonrpc: "2.0", id, result: {} });
+      } else if (method === "session/prompt") {
+        child.send({
+          jsonrpc: "2.0",
+          method: "session/update",
+          params: {
+            sessionId: "sess-isolated",
+            update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "OK" } },
+          },
+        });
+        child.send({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+      }
+    });
+  });
+
+  await runCommandCodeAcpTurn({
+    model: "deepseek/deepseek-v4.1-flash",
+    prompt: [{ type: "text", text: "A1" }],
+    tools: [],
+    apiKey: "cc_go_account_a",
+  });
+  await runCommandCodeAcpTurn({
+    model: "deepseek/deepseek-v4.1-flash",
+    prompt: [{ type: "text", text: "A2" }],
+    tools: [],
+    apiKey: "cc_go_account_a",
+  });
+  await runCommandCodeAcpTurn({
+    model: "deepseek/deepseek-v4.1-flash",
+    prompt: [{ type: "text", text: "B1" }],
+    tools: [],
+    apiKey: "cc_go_account_b",
+  });
+
+  assert.equal(spawns.length, 2, "same key reuses worker; different key spawns isolated worker");
+  assert.equal(spawns[0].apiKey, "cc_go_account_a");
+  assert.equal(spawns[1].apiKey, "cc_go_account_b");
+  assert.ok(spawns[0].home && spawns[0].home.includes("omniroute-cmdc-home-"));
+  assert.ok(spawns[1].home && spawns[1].home !== spawns[0].home);
+});
+
 test("runCommandCodeAcpTurn allows only bridged MCP tools, rejects built-in shell, and hands off via session/cancel", async () => {
   const permissionOutcomes: Array<{ reqId: unknown; outcome: unknown }> = [];
   let promptReqId: unknown = null;

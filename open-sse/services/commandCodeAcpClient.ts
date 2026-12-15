@@ -15,6 +15,7 @@
  *     `session/request_permission`, and rejects every other tool permission request.
  */
 import { execFile, spawn, type ChildProcess } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -57,6 +58,7 @@ export interface CommandCodeAcpTurnInput {
   model: string;
   prompt: CommandCodeAcpPromptBlock[];
   tools: CommandCodeBridgeTool[];
+  apiKey?: string;
   effort?: CommandCodeAcpEffort;
   signal?: AbortSignal;
   timeoutMs?: number;
@@ -99,7 +101,7 @@ export type CommandCodeAcpSpawnChild = Pick<
 export type CommandCodeAcpSpawnFn = (
   binary: string,
   args: string[],
-  options: { cwd: string }
+  options: { cwd: string; env?: NodeJS.ProcessEnv }
 ) => CommandCodeAcpSpawnChild;
 
 export type CommandCodeAcpTurnRunner = (
@@ -108,6 +110,7 @@ export type CommandCodeAcpTurnRunner = (
 
 export type CommandCodeAcpHealthProbe = (options?: {
   timeoutMs?: number;
+  apiKey?: string;
 }) => Promise<CommandCodeAcpHealthResult>;
 
 let spawnOverrideForTesting: CommandCodeAcpSpawnFn | null = null;
@@ -139,19 +142,27 @@ function configuredMs(envName: string, fallback: number): number {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
 }
 
+function authKeyForApiKey(apiKey?: string): string {
+  const trimmed = typeof apiKey === "string" ? apiKey.trim() : "";
+  if (!trimmed) return "host";
+  return crypto.createHash("sha256").update(trimmed).digest("hex");
+}
+
 function spawnCmdcChild(
   binary: string,
   args: string[],
-  options: { cwd: string }
+  options: { cwd: string; env?: NodeJS.ProcessEnv }
 ): CommandCodeAcpSpawnChild {
   if (spawnOverrideForTesting) {
     return spawnOverrideForTesting(binary, args, options);
   }
+  const env = options.env ?? process.env;
   const isWinBatch = process.platform === "win32" && /\.(?:cmd|bat)$/i.test(binary);
   if (isWinBatch) {
     const comSpec = process.env.ComSpec || "cmd.exe";
     return spawn(comSpec, ["/d", "/s", "/c", binary, ...args], {
       cwd: options.cwd,
+      env,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
       shell: false,
@@ -159,6 +170,7 @@ function spawnCmdcChild(
   }
   return spawn(binary, args, {
     cwd: options.cwd,
+    env,
     stdio: ["pipe", "pipe", "pipe"],
     windowsHide: true,
     shell: false,
@@ -272,6 +284,7 @@ interface ActiveTurnState {
 class CommandCodeAcpWorker {
   private child: CommandCodeAcpSpawnChild | null = null;
   private workspace: string | null = null;
+  private isolatedHome: string | null = null;
   private childClosed: Promise<void> | null = null;
   private nextId = 0;
   private buffer = "";
@@ -284,9 +297,17 @@ class CommandCodeAcpWorker {
   private activeTurn: ActiveTurnState | null = null;
   private readonly pending = new Map<number, PendingRpc>();
   private readonly onDispose: (worker: CommandCodeAcpWorker) => void;
+  readonly authKey: string;
+  private readonly apiKey: string | undefined;
   version: string | null = null;
 
-  constructor(onDispose: (worker: CommandCodeAcpWorker) => void) {
+  constructor(
+    authKey: string,
+    apiKey: string | undefined,
+    onDispose: (worker: CommandCodeAcpWorker) => void
+  ) {
+    this.authKey = authKey;
+    this.apiKey = apiKey;
     this.onDispose = onDispose;
   }
 
@@ -324,9 +345,25 @@ class CommandCodeAcpWorker {
     this.workspace = workspace;
     const binary = resolveCommandCodeCliBinary();
 
+    let spawnEnv: NodeJS.ProcessEnv | undefined;
+    if (this.apiKey) {
+      // Keep per-connection Dashboard credentials isolated in child process memory
+      // (never written to disk) and prevent leaking or reading the host ~/.commandcode.
+      const isolatedHome = await fs.promises.mkdtemp(
+        path.join(os.tmpdir(), "omniroute-cmdc-home-")
+      );
+      this.isolatedHome = isolatedHome;
+      spawnEnv = {
+        ...process.env,
+        HOME: isolatedHome,
+        USERPROFILE: isolatedHome,
+        COMMAND_CODE_API_KEY: this.apiKey,
+      };
+    }
+
     let child: CommandCodeAcpSpawnChild;
     try {
-      child = spawnCmdcChild(binary, ["acp"], { cwd: workspace });
+      child = spawnCmdcChild(binary, ["acp"], { cwd: workspace, env: spawnEnv });
     } catch (error) {
       const classified = classifyCommandCodeAcpError(error);
       this.markDead(classified);
@@ -768,20 +805,32 @@ class CommandCodeAcpWorker {
   }
 
   private async cleanupWorkspace(): Promise<void> {
-    const dir = this.workspace;
+    const dirs = [this.workspace, this.isolatedHome].filter(
+      (dir): dir is string => typeof dir === "string" && dir.length > 0
+    );
     this.workspace = null;
-    if (!dir) return;
-    await fs.promises
-      .rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-      .catch(() => undefined);
+    this.isolatedHome = null;
+    await Promise.all(
+      dirs.map((dir) =>
+        fs.promises
+          .rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+          .catch(() => undefined)
+      )
+    );
   }
 }
 
 const workers = new Set<CommandCodeAcpWorker>();
 
-async function acquireWorker(timeoutMs?: number): Promise<CommandCodeAcpWorker> {
+async function acquireWorker(options?: {
+  timeoutMs?: number;
+  apiKey?: string;
+}): Promise<CommandCodeAcpWorker> {
+  const trimmedKey = typeof options?.apiKey === "string" ? options.apiKey.trim() || undefined : undefined;
+  const authKey = authKeyForApiKey(trimmedKey);
+
   for (const worker of workers) {
-    if (worker.isAvailable) {
+    if (worker.isAvailable && worker.authKey === authKey) {
       worker.reserve();
       return worker;
     }
@@ -789,20 +838,21 @@ async function acquireWorker(timeoutMs?: number): Promise<CommandCodeAcpWorker> 
 
   const maxPoolSize = configuredMs("COMMAND_CODE_ACP_MAX_WORKERS", DEFAULT_MAX_POOL_SIZE);
   if (workers.size >= maxPoolSize) {
-    // Evict an idle worker if one became free; otherwise create an ephemeral worker.
+    // Evict one idle worker from another account if pool is full.
     for (const worker of workers) {
       if (worker.isAvailable) {
-        worker.reserve();
-        return worker;
+        workers.delete(worker);
+        void worker.dispose();
+        break;
       }
     }
   }
 
-  const worker = new CommandCodeAcpWorker((disposed) => {
+  const worker = new CommandCodeAcpWorker(authKey, trimmedKey, (disposed) => {
     workers.delete(disposed);
   });
   worker.reserve();
-  await worker.start(timeoutMs);
+  await worker.start(options?.timeoutMs);
   if (workers.size < maxPoolSize) {
     workers.add(worker);
   }
@@ -818,7 +868,7 @@ export async function runCommandCodeAcpTurn(
   if (runnerOverrideForTesting) {
     return runnerOverrideForTesting(input);
   }
-  const worker = await acquireWorker();
+  const worker = await acquireWorker({ apiKey: input.apiKey });
   const pooled = workers.has(worker);
   try {
     return await worker.runTurn(input);
@@ -837,6 +887,7 @@ export async function runCommandCodeAcpTurn(
  */
 export async function probeCommandCodeAcpHealth(options?: {
   timeoutMs?: number;
+  apiKey?: string;
 }): Promise<CommandCodeAcpHealthResult> {
   if (healthProbeOverrideForTesting) {
     return healthProbeOverrideForTesting(options);
@@ -844,7 +895,7 @@ export async function probeCommandCodeAcpHealth(options?: {
   const timeoutMs = options?.timeoutMs ?? 20_000;
   let worker: CommandCodeAcpWorker;
   try {
-    worker = await acquireWorker(timeoutMs);
+    worker = await acquireWorker({ timeoutMs, apiKey: options?.apiKey });
   } catch (error) {
     const classified = classifyCommandCodeAcpError(error);
     return { valid: false, error: classified.message };
