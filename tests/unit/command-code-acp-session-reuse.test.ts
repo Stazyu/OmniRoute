@@ -5,6 +5,10 @@ import { PassThrough } from "node:stream";
 
 const { parseCommandCodeAcpRequest } =
   await import("../../open-sse/executors/commandCode/acpPrompt.ts");
+const { executeCommandCodeViaAcp } =
+  await import("../../open-sse/executors/commandCode/acpExecutor.ts");
+const { estimateInputTokens } =
+  await import("../../open-sse/utils/usageEstimation.ts");
 const { startCommandCodeMcpBridge } =
   await import("../../open-sse/services/commandCodeAcpMcpBridge.ts");
 const {
@@ -13,6 +17,7 @@ const {
   normalizeMultiStepAcpUsage,
 } = await import("../../open-sse/services/commandCodeAcpSession.ts");
 const {
+  __setCommandCodeAcpRunnerForTesting,
   __setCommandCodeAcpSpawnForTesting,
   runCommandCodeAcpTurn,
   shutdownCommandCodeAcpPool,
@@ -75,11 +80,13 @@ function createFakeAcpChild(
 }
 
 test.afterEach(async () => {
+  __setCommandCodeAcpRunnerForTesting(null);
   __setCommandCodeAcpSpawnForTesting(null);
   await shutdownCommandCodeAcpPool();
 });
 
 test.after(async () => {
+  __setCommandCodeAcpRunnerForTesting(null);
   __setCommandCodeAcpSpawnForTesting(null);
   await shutdownCommandCodeAcpPool();
 });
@@ -673,4 +680,52 @@ test("runCommandCodeAcpTurn reuses one ACP session across a sequential 2-tool ba
     continuation: reqEdited.continuation,
   });
   assert.equal(sessionNewCount, 2);
+});
+
+test("executeCommandCodeViaAcp preserves prompt messages in transformedBody so fallback input token estimates grow across turns", async () => {
+  __setCommandCodeAcpRunnerForTesting(async () => ({
+    text: "",
+    reasoning: "",
+    toolCalls: [{ id: "call_1", name: "bash", arguments: { command: "ls" } }],
+    stopReason: "tool_calls",
+  }));
+
+  const tools = [{ type: "function", function: { name: "bash", parameters: { type: "object" } } }];
+  const shortRes = await executeCommandCodeViaAcp({
+    model: "deepseek/deepseek-v4.1-flash",
+    stream: false,
+    body: {
+      model: "deepseek/deepseek-v4.1-flash",
+      messages: [{ role: "user", content: "hi" }],
+      tools,
+    },
+  });
+  const longRes = await executeCommandCodeViaAcp({
+    model: "deepseek/deepseek-v4.1-flash",
+    stream: false,
+    body: {
+      model: "deepseek/deepseek-v4.1-flash",
+      messages: [
+        { role: "user", content: "hi" },
+        {
+          role: "assistant",
+          content: null,
+          tool_calls: [{ id: "call_1", type: "function", function: { name: "bash", arguments: '{"command":"ls"}' } }],
+        },
+        {
+          role: "tool",
+          tool_call_id: "call_1",
+          content: "alpha beta gamma delta epsilon ".repeat(400),
+        },
+      ],
+      tools,
+    },
+  });
+
+  const shortEst = estimateInputTokens(shortRes.transformedBody);
+  const longEst = estimateInputTokens(longRes.transformedBody);
+  assert.ok(
+    longEst > shortEst + 1000,
+    `expected transformedBody estimate to grow with conversation history (short=${shortEst}, long=${longEst})`
+  );
 });

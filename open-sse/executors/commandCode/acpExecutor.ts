@@ -716,7 +716,12 @@ export async function executeCommandCodeViaAcp(
   const parsed = parseCommandCodeAcpRequest(input.model, input.body);
   const url = `cmdc-acp://${parsed.wireModel}`;
   const headers: Record<string, string> = {};
+  const baseBody =
+    input.body && typeof input.body === "object" && !Array.isArray(input.body)
+      ? (input.body as Record<string, unknown>)
+      : {};
   const transformedBody = {
+    ...baseBody,
     transport: "acp",
     model: parsed.wireModel,
     wireFormat: parsed.wireFormat,
