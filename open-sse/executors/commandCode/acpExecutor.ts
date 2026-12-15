@@ -18,6 +18,68 @@ import { parseCommandCodeAcpRequest, type CommandCodeAcpWireFormat } from "./acp
 export { resolveCommandCodeTransport } from "../../services/commandCodeTransport.ts";
 
 const encoder = new TextEncoder();
+const DEFAULT_SSE_KEEPALIVE_MS = 10_000;
+const SSE_COMMENT_KEEPALIVE = encoder.encode(": keepalive\n\n");
+const CLAUDE_PING_KEEPALIVE = encoder.encode('event: ping\ndata: {"type":"ping"}\n\n');
+
+let sseKeepaliveMsOverrideForTesting: number | null = null;
+
+export function __setCommandCodeAcpSseKeepaliveMsForTesting(ms: number | null): void {
+  sseKeepaliveMsOverrideForTesting = ms;
+}
+
+interface MidStreamKeepalive {
+  touch: () => void;
+  stop: () => void;
+}
+
+/**
+ * Emit periodic SSE keepalive frames during silent mid-stream gaps (e.g. while
+ * `cmdc acp` buffers a large tool-call JSON payload before emitting `tool_call`).
+ * Resets on every real chunk so active streaming sends zero extra frames.
+ */
+function createMidStreamKeepalive(
+  frame: Uint8Array,
+  emit: (bytes: Uint8Array) => void,
+  signal: AbortSignal
+): MidStreamKeepalive {
+  const intervalMs = sseKeepaliveMsOverrideForTesting ?? DEFAULT_SSE_KEEPALIVE_MS;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let stopped = signal.aborted;
+
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    signal.removeEventListener("abort", stop);
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
+    }
+  };
+
+  if (!stopped) {
+    signal.addEventListener("abort", stop, { once: true });
+  }
+
+  const schedule = () => {
+    if (stopped || intervalMs <= 0) return;
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      if (stopped) return;
+      emit(frame);
+      schedule();
+    }, intervalMs);
+    timer.unref?.();
+  };
+
+  return {
+    touch: () => {
+      if (!stopped) schedule();
+    },
+    stop,
+  };
+}
 
 export interface CommandCodeAcpExecuteInput {
   model: string;
@@ -274,6 +336,7 @@ async function createOpenAiSseResponse(
   let sentRole = false;
   let sentText = false;
   let closed = false;
+  let keepalive: MidStreamKeepalive | null = null;
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -281,6 +344,7 @@ async function createOpenAiSseResponse(
         if (closed || streamAbort.signal.aborted) return;
         controller.enqueue(bytes);
       };
+      keepalive = createMidStreamKeepalive(SSE_COMMENT_KEEPALIVE, enqueue, streamAbort.signal);
       const ensureRole = () => {
         if (closed || streamAbort.signal.aborted) return;
         if (!sentRole) {
@@ -291,6 +355,7 @@ async function createOpenAiSseResponse(
           started = true;
           resolveReady();
         }
+        keepalive?.touch();
       };
 
       run({
@@ -308,8 +373,10 @@ async function createOpenAiSseResponse(
         },
       })
         .then((result) => {
+          keepalive?.stop();
           if (closed || streamAbort.signal.aborted) return;
           ensureRole();
+          keepalive?.stop();
           const hasTools = result.toolCalls.length > 0;
           if (!sentText && result.reasoning && !hasTools) {
             enqueue(chunk({ content: result.reasoning }));
@@ -338,6 +405,7 @@ async function createOpenAiSseResponse(
           controller.close();
         })
         .catch((error) => {
+          keepalive?.stop();
           if (closed) return;
           closed = true;
           if (!started) {
@@ -352,11 +420,13 @@ async function createOpenAiSseResponse(
           controller.error(classifyCommandCodeAcpError(error));
         })
         .finally(() => {
+          keepalive?.stop();
           parentSignal?.removeEventListener("abort", onParentAbort);
         });
     },
     cancel() {
       closed = true;
+      keepalive?.stop();
       streamAbort.abort();
       parentSignal?.removeEventListener("abort", onParentAbort);
     },
@@ -398,6 +468,7 @@ async function createClaudeSseResponse(
   let closed = false;
   let blockIndex = -1;
   let activeBlock: "thinking" | "text" | null = null;
+  let keepalive: MidStreamKeepalive | null = null;
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -405,6 +476,7 @@ async function createClaudeSseResponse(
         if (closed || streamAbort.signal.aborted) return;
         controller.enqueue(bytes);
       };
+      keepalive = createMidStreamKeepalive(CLAUDE_PING_KEEPALIVE, enqueue, streamAbort.signal);
       const ensureStart = () => {
         if (started || closed || streamAbort.signal.aborted) return;
         started = true;
@@ -424,6 +496,7 @@ async function createClaudeSseResponse(
           })
         );
         resolveReady();
+        keepalive?.touch();
       };
 
       const closeActiveBlock = () => {
@@ -457,6 +530,7 @@ async function createClaudeSseResponse(
         onThought: (text) => {
           if (!text || closed || streamAbort.signal.aborted) return;
           ensureStart();
+          keepalive?.touch();
           openBlock("thinking");
           enqueue(
             sseNamedEvent("content_block_delta", {
@@ -469,6 +543,7 @@ async function createClaudeSseResponse(
         onText: (text) => {
           if (!text || closed || streamAbort.signal.aborted) return;
           ensureStart();
+          keepalive?.touch();
           openBlock("text");
           enqueue(
             sseNamedEvent("content_block_delta", {
@@ -480,8 +555,10 @@ async function createClaudeSseResponse(
         },
       })
         .then((result) => {
+          keepalive?.stop();
           if (closed || streamAbort.signal.aborted) return;
           ensureStart();
+          keepalive?.stop();
           closeActiveBlock();
           for (const call of result.toolCalls) {
             blockIndex += 1;
@@ -524,6 +601,7 @@ async function createClaudeSseResponse(
           controller.close();
         })
         .catch((error) => {
+          keepalive?.stop();
           if (closed) return;
           closed = true;
           if (!started) {
@@ -538,11 +616,13 @@ async function createClaudeSseResponse(
           controller.error(classifyCommandCodeAcpError(error));
         })
         .finally(() => {
+          keepalive?.stop();
           parentSignal?.removeEventListener("abort", onParentAbort);
         });
     },
     cancel() {
       closed = true;
+      keepalive?.stop();
       streamAbort.abort();
       parentSignal?.removeEventListener("abort", onParentAbort);
     },
@@ -585,6 +665,7 @@ async function createResponsesSseResponse(
   let started = false;
   let closed = false;
   let openedMessage = false;
+  let keepalive: MidStreamKeepalive | null = null;
 
   const stream = new ReadableStream<Uint8Array>({
     start(controller) {
@@ -592,6 +673,7 @@ async function createResponsesSseResponse(
         if (closed || streamAbort.signal.aborted) return;
         controller.enqueue(bytes);
       };
+      keepalive = createMidStreamKeepalive(SSE_COMMENT_KEEPALIVE, enqueue, streamAbort.signal);
       const ensureStart = () => {
         if (started || closed || streamAbort.signal.aborted) return;
         started = true;
@@ -609,6 +691,7 @@ async function createResponsesSseResponse(
           })
         );
         resolveReady();
+        keepalive?.touch();
       };
 
       const ensureMessage = () => {
@@ -634,6 +717,7 @@ async function createResponsesSseResponse(
         onThought: (text) => {
           if (!text || closed || streamAbort.signal.aborted) return;
           ensureStart();
+          keepalive?.touch();
           enqueue(
             sseNamedEvent("response.reasoning_summary_text.delta", {
               type: "response.reasoning_summary_text.delta",
@@ -644,6 +728,7 @@ async function createResponsesSseResponse(
         onText: (text) => {
           if (!text || closed || streamAbort.signal.aborted) return;
           ensureStart();
+          keepalive?.touch();
           ensureMessage();
           enqueue(
             sseNamedEvent("response.output_text.delta", {
@@ -657,8 +742,10 @@ async function createResponsesSseResponse(
         },
       })
         .then((result) => {
+          keepalive?.stop();
           if (closed || streamAbort.signal.aborted) return;
           ensureStart();
+          keepalive?.stop();
           const finalPayload = buildResponsesJson(model, result);
           finalPayload.id = responseId;
           finalPayload.created_at = createdAt;
@@ -672,6 +759,7 @@ async function createResponsesSseResponse(
           controller.close();
         })
         .catch((error) => {
+          keepalive?.stop();
           if (closed) return;
           closed = true;
           if (!started) {
@@ -686,11 +774,13 @@ async function createResponsesSseResponse(
           controller.error(classifyCommandCodeAcpError(error));
         })
         .finally(() => {
+          keepalive?.stop();
           parentSignal?.removeEventListener("abort", onParentAbort);
         });
     },
     cancel() {
       closed = true;
+      keepalive?.stop();
       streamAbort.abort();
       parentSignal?.removeEventListener("abort", onParentAbort);
     },

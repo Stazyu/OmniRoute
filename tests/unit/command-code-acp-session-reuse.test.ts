@@ -5,8 +5,10 @@ import { PassThrough } from "node:stream";
 
 const { parseCommandCodeAcpRequest } =
   await import("../../open-sse/executors/commandCode/acpPrompt.ts");
-const { executeCommandCodeViaAcp } =
-  await import("../../open-sse/executors/commandCode/acpExecutor.ts");
+const {
+  __setCommandCodeAcpSseKeepaliveMsForTesting,
+  executeCommandCodeViaAcp,
+} = await import("../../open-sse/executors/commandCode/acpExecutor.ts");
 const { estimateInputTokens } =
   await import("../../open-sse/utils/usageEstimation.ts");
 const { startCommandCodeMcpBridge } =
@@ -80,12 +82,14 @@ function createFakeAcpChild(
 }
 
 test.afterEach(async () => {
+  __setCommandCodeAcpSseKeepaliveMsForTesting(null);
   __setCommandCodeAcpRunnerForTesting(null);
   __setCommandCodeAcpSpawnForTesting(null);
   await shutdownCommandCodeAcpPool();
 });
 
 test.after(async () => {
+  __setCommandCodeAcpSseKeepaliveMsForTesting(null);
   __setCommandCodeAcpRunnerForTesting(null);
   __setCommandCodeAcpSpawnForTesting(null);
   await shutdownCommandCodeAcpPool();
@@ -728,4 +732,47 @@ test("executeCommandCodeViaAcp preserves prompt messages in transformedBody so f
     longEst > shortEst + 1000,
     `expected transformedBody estimate to grow with conversation history (short=${shortEst}, long=${longEst})`
   );
+});
+
+test("executeCommandCodeViaAcp emits mid-stream SSE keepalive frames during silent tool-buffering gaps", async () => {
+  __setCommandCodeAcpSseKeepaliveMsForTesting(20);
+  __setCommandCodeAcpRunnerForTesting(async (input) => {
+    input.onThought?.("Preparing large tool payload...");
+    await new Promise((resolve) => setTimeout(resolve, 65));
+    return {
+      text: "",
+      reasoning: "Preparing large tool payload...",
+      toolCalls: [{ id: "call_big", name: "write", arguments: { path: "a.ts", content: "x" } }],
+      stopReason: "tool_calls",
+    };
+  });
+
+  const openAiRes = await executeCommandCodeViaAcp({
+    model: "deepseek/deepseek-v4.1-flash",
+    stream: true,
+    body: {
+      model: "deepseek/deepseek-v4.1-flash",
+      messages: [{ role: "user", content: "Write file" }],
+      tools: [{ type: "function", function: { name: "write", parameters: { type: "object" } } }],
+    },
+  });
+  const openAiText = await openAiRes.response.text();
+  assert.ok(openAiText.includes(": keepalive\n\n"), "expected OpenAI SSE keepalive comment during silent gap");
+  assert.ok(openAiText.includes('"finish_reason":"tool_calls"'));
+
+  const claudeRes = await executeCommandCodeViaAcp({
+    model: "claude-sonnet-4-6",
+    stream: true,
+    body: {
+      model: "claude-sonnet-4-6",
+      messages: [{ role: "user", content: "Write file" }],
+      tools: [{ name: "write", input_schema: { type: "object" } }],
+    },
+  });
+  const claudeText = await claudeRes.response.text();
+  assert.ok(
+    claudeText.includes('event: ping\ndata: {"type":"ping"}\n\n'),
+    "expected Claude SSE ping keepalive during silent gap"
+  );
+  assert.ok(claudeText.includes('"stop_reason":"tool_use"'));
 });
