@@ -151,7 +151,7 @@ export const APIKEY_PROVIDERS_GATEWAYS = {
     freeNote:
       "Selected API models are free during promotions, with daily limits on some models. The API supports pay-as-you-go credits.",
     authHint:
-      "Use a Command Code API key. Requests are sent to Command Code's /provider/v1/chat/completions endpoint.",
+      "Use a Command Code API key. The Go allowance is for official apps and the CLI (cmdc). API requests require separate credits or a plan with API access (GOAT or higher).",
     apiHint: "Create or copy an API key from Command Code, then paste it here as a Bearer token.",
   },
   openrouter: {

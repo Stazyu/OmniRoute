@@ -119,9 +119,9 @@ test.after(() => {
   assert.equal(socketAttempts, 0, "all dispatches must remain inside MockAgent");
 });
 
-test("#14629 control: public execute wraps a successful CLI fallback after primary403", async (t) => {
+test("#14629 control: public execute wraps a successful CLI fallback after primary404", async (t) => {
   const calls = installTransport(t, [
-    { path: CHAT_PATH, status: 403, body: '{"error":"upgrade_required"}' },
+    { path: CHAT_PATH, status: 404, body: '{"error":"model_not_found"}' },
     { path: CLI_PATH, status: 200, body: CLI_SUCCESS },
   ]);
   const result = await new CommandCodeExecutor().execute({
@@ -139,7 +139,7 @@ test("#14629 control: public execute wraps a successful CLI fallback after prima
 
 test("#14629 CLI400 enum retries params inside the original envelope and reports the sent body", async (t) => {
   const calls = installTransport(t, [
-    { path: CHAT_PATH, status: 403, body: '{"error":"upgrade_required"}' },
+    { path: CHAT_PATH, status: 404, body: '{"error":"model_not_found"}' },
     { path: CLI_PATH, status: 400, body: ENUM_ERROR },
     { path: CLI_PATH, status: 200, body: CLI_SUCCESS },
   ]);
@@ -158,7 +158,7 @@ test("#14629 CLI400 enum retries params inside the original envelope and reports
     signal,
     upstreamExtraHeaders: { "x-fixture-trace": "commandcode-recovery-14629" },
   });
-  assert.equal(calls.length, 3, "primary403 + CLI400 + recovered CLI retry");
+  assert.equal(calls.length, 3, "primary404 + CLI400 + recovered CLI retry");
   assert.equal(result.response.status, 200);
   assert.deepEqual(
     calls.map((call) => call.url),
@@ -186,7 +186,7 @@ for (const status of [400, 422, 401, 429, 503]) {
   test(`#14629 CLI ${status} without a recognized enum preserves the error without retry`, async (t) => {
     const error = JSON.stringify({ error: { message: "fixture rejection" } });
     const calls = installTransport(t, [
-      { path: CHAT_PATH, status: 403, body: "forbidden" },
+      { path: CHAT_PATH, status: 404, body: "not found" },
       { path: CLI_PATH, status, body: error },
     ]);
     const result = await new CommandCodeExecutor().execute({
@@ -222,7 +222,7 @@ test("#14629 CLI repeated enum rejection is bounded to one retry", async (t) => 
 
 test("#14629 Responses projection keeps nested reasoning and instructions through CLI422 recovery", async (t) => {
   const calls = installTransport(t, [
-    { path: "/provider/v1/responses", status: 403, body: "forbidden" },
+    { path: "/provider/v1/responses", status: 404, body: "not found" },
     {
       path: CLI_PATH,
       status: 422,
@@ -255,7 +255,7 @@ test("#14629 Responses projection keeps nested reasoning and instructions throug
 
 test("#14629 unrepresentable Responses input never reaches CLI", async (t) => {
   const calls = installTransport(t, [
-    { path: "/provider/v1/responses", status: 403, body: "forbidden" },
+    { path: "/provider/v1/responses", status: 404, body: "not found" },
   ]);
   const result = await new CommandCodeExecutor().execute({
     model: MODEL,
@@ -264,8 +264,8 @@ test("#14629 unrepresentable Responses input never reaches CLI", async (t) => {
     credentials: { apiKey: "synthetic-commandcode-key" },
   });
   assert.equal(calls.length, 1);
-  assert.equal(result.response.status, 403);
-  assert.equal(await result.response.text(), "forbidden");
+  assert.equal(result.response.status, 404);
+  assert.equal(await result.response.text(), "not found");
 });
 
 for (const stream of [false, true]) {
@@ -274,7 +274,7 @@ for (const stream of [false, true]) {
       'data: {"type":"tool-call","toolCallId":"call1","toolName":"omniroute_tool_search","args":{"q":"hello"}}\n\n' +
       CLI_SUCCESS;
     const calls = installTransport(t, [
-      { path: CHAT_PATH, status: 403, body: "forbidden" },
+      { path: CHAT_PATH, status: 404, body: "not found" },
       { path: CLI_PATH, status: 400, body: ENUM_ERROR },
       { path: CLI_PATH, status: 200, body: success },
     ]);
@@ -312,12 +312,12 @@ for (const stream of [false, true]) {
 
 test("#14629 CLI learned effort is reused only for the same provider/model", async (t) => {
   const calls = installTransport(t, [
-    { path: CHAT_PATH, status: 403, body: "forbidden" },
+    { path: CHAT_PATH, status: 404, body: "not found" },
     { path: CLI_PATH, status: 400, body: ENUM_ERROR },
     { path: CLI_PATH, status: 200, body: CLI_SUCCESS },
-    { path: CHAT_PATH, status: 403, body: "forbidden" },
+    { path: CHAT_PATH, status: 404, body: "not found" },
     { path: CLI_PATH, status: 200, body: CLI_SUCCESS },
-    { path: CHAT_PATH, status: 403, body: "forbidden" },
+    { path: CHAT_PATH, status: 404, body: "not found" },
     { path: CLI_PATH, status: 200, body: CLI_SUCCESS },
   ]);
   const executor = new CommandCodeExecutor();
@@ -487,7 +487,7 @@ test("#14629 cancelling before the CLI retry preserves AbortError and stops disp
   const calls = installTransport(
     t,
     [
-      { path: CHAT_PATH, status: 403, body: "forbidden" },
+      { path: CHAT_PATH, status: 404, body: "not found" },
       { path: CLI_PATH, status: 400, body: ENUM_ERROR },
     ],
     (count) => {

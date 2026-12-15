@@ -122,13 +122,13 @@ test("executor omits x-cmd-zdr when ZDR is off, missing, or a non-boolean string
 });
 
 test("executor keeps x-cmd-zdr on the /alpha/generate CLI fallback", async () => {
-  const calls = await runExecutor({ zdrEnabled: true }, 403);
+  const calls = await runExecutor({ zdrEnabled: true }, 404);
   const cli = calls.find((call) => call.url.includes("/alpha/generate"));
   assert.ok(cli, "expected the CLI fallback to fire");
   assert.equal(zdrValue(calls[0].headers), "1");
   assert.equal(zdrValue(cli.headers), "1");
 
-  const offCalls = await runExecutor({ zdrEnabled: false }, 403);
+  const offCalls = await runExecutor({ zdrEnabled: false }, 404);
   const offCli = offCalls.find((call) => call.url.includes("/alpha/generate"));
   assert.ok(offCli);
   assert.equal(zdrValue(offCli.headers), undefined);
@@ -152,24 +152,15 @@ test("validateCommandCodeProvider probes with x-cmd-zdr only when ZDR is enabled
   assert.equal(zdrValue(seen[0].headers), undefined);
 });
 
-test("validateCommandCodeProvider keeps x-cmd-zdr on the /alpha/generate probe fallback", async () => {
-  const seen: Captured[] = [];
-  globalThis.fetch = async (url, init = {}) => {
-    const target = String(url);
-    seen.push({ url: target, headers: toPlainHeaders(init.headers) });
-    if (target.includes("/alpha/generate")) {
-      return new Response("data: {}\n\n", { status: 200 });
-    }
-    return new Response(JSON.stringify({ error: "forbidden" }), { status: 401 });
-  };
-
-  await validateCommandCodeProvider({
+test("Command Code validation keeps ZDR and reports a rejected API key without retrying", async () => {
+  const seen = captureFetch(401);
+  const result = await validateCommandCodeProvider({
     apiKey: "cc-key",
     providerSpecificData: { zdrEnabled: true },
   });
-  const alpha = seen.find((call) => call.url.includes("/alpha/generate"));
-  assert.ok(alpha, "expected the /alpha/generate probe");
-  assert.equal(zdrValue(alpha.headers), "1");
+  assert.deepEqual(result, { valid: false, error: "Invalid API key" });
+  assert.equal(seen.length, 1);
+  assert.equal(zdrValue(seen[0].headers), "1");
 });
 
 test("validate request schema accepts a boolean zdrEnabled and rejects a string", () => {

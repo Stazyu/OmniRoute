@@ -43,8 +43,8 @@ function installCliFallbackFetch(): CapturedCall[] {
 
     if (urlStr.includes("/provider/v1/")) {
       return new Response(
-        JSON.stringify({ error: { message: "upgrade_required", code: "upgrade_required" } }),
-        { status: 403, headers: { "Content-Type": "application/json" } }
+        JSON.stringify({ error: { message: "model_not_found", code: "model_not_found" } }),
+        { status: 404, headers: { "Content-Type": "application/json" } }
       );
     }
 

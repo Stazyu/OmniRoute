@@ -12,6 +12,7 @@ export async function validateDirectChatProvider({
   body,
   providerSpecificData = {},
   isLocal = false,
+  forbiddenError,
 }: any) {
   try {
     const response = await validationWrite(
@@ -24,6 +25,9 @@ export async function validateDirectChatProvider({
       isLocal
     );
 
+    if (response.status === 403 && forbiddenError) {
+      return { valid: false, error: forbiddenError };
+    }
     return evaluateAuthProbeStatus(response);
   } catch (error: any) {
     return toValidationErrorResult(error);
