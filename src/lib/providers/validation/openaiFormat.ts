@@ -213,8 +213,11 @@ export async function validateCommandCodeProvider({
 }) {
   if (isCommandCodeAcpConnection({ provider: "command-code", providerSpecificData })) {
     if (allowLocalSpawn === false) {
+      // S-01: never spawn `cmdc` for a remote caller, but mark validation as
+      // unsupported so the Dashboard Save flow can still store the key (#5565).
       return {
         valid: false,
+        unsupported: true,
         error: "Command Code ACP validation requires a local caller.",
       };
     }
