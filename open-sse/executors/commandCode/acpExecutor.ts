@@ -23,6 +23,7 @@ export interface CommandCodeAcpExecuteInput {
   model: string;
   body: unknown;
   stream: boolean;
+  apiKey?: string;
   signal?: AbortSignal | null;
 }
 
@@ -732,6 +733,7 @@ export async function executeCommandCodeViaAcp(
       model: parsed.wireModel,
       prompt: parsed.prompt,
       tools: parsed.tools,
+      apiKey: input.apiKey,
       effort: parsed.effort,
       signal: callbacks?.signal ?? input.signal ?? undefined,
       onThought: callbacks?.onThought,
