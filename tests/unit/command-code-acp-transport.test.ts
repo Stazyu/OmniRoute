@@ -24,6 +24,8 @@ const {
   startCommandCodeMcpBridge,
 } = await import("../../open-sse/services/commandCodeAcpMcpBridge.ts");
 const {
+  COMMAND_CODE_ACP_SPAWN_ARGS,
+  COMMAND_CODE_BUILTIN_TOOL_DENY_RULES,
   CommandCodeAcpError,
   __setCommandCodeAcpRunnerForTesting,
   __setCommandCodeAcpSpawnForTesting,
@@ -236,6 +238,46 @@ test("parseCommandCodeAcpRequest detects Claude and Responses wire formats", () 
   assert.equal(mapCommandCodeAcpEffort({ reasoning_effort: "medium" }), "default");
 });
 
+test("parseCommandCodeAcpRequest lists explicit mcp__client_tools__ names and keeps an append-only prefix across turns", () => {
+  const tools = [
+    { type: "function", function: { name: "bash", parameters: { type: "object" } } },
+    { type: "function", function: { name: "read", parameters: { type: "object" } } },
+  ];
+  const turn1 = parseCommandCodeAcpRequest("deepseek/deepseek-v4.1-flash", {
+    messages: [
+      { role: "system", content: "Project root is c:/Users/dev/app." },
+      { role: "user", content: "Find export feature" },
+    ],
+    tools,
+  });
+  const turn2 = parseCommandCodeAcpRequest("deepseek/deepseek-v4.1-flash", {
+    messages: [
+      { role: "system", content: "Project root is c:/Users/dev/app." },
+      { role: "user", content: "Find export feature" },
+      {
+        role: "assistant",
+        content: "Checking",
+        tool_calls: [{ id: "tc1", type: "function", function: { name: "bash", arguments: '{"command":"ls"}' } }],
+      },
+      { role: "tool", tool_call_id: "tc1", content: "src/\npackage.json" },
+    ],
+    tools,
+  });
+
+  const t1 = turn1.prompt[0];
+  const t2 = turn2.prompt[0];
+  assert.equal(t1.type, "text");
+  assert.equal(t2.type, "text");
+  if (t1.type === "text" && t2.type === "text") {
+    assert.match(t1.text, /mcp__client_tools__bash, mcp__client_tools__read/);
+    assert.match(t1.text, /MUST NEVER be called/);
+    assert.ok(
+      t2.text.startsWith(t1.text),
+      "Turn 1 prompt must remain an exact prefix of Turn 2 for prompt caching"
+    );
+  }
+});
+
 // ── 3. Loopback HTTP MCP bridge ──────────────────────────────────────────────
 
 test("startCommandCodeMcpBridge guards its token path and captures parallel tool calls", async () => {
@@ -436,12 +478,14 @@ test("runCommandCodeAcpTurn enforces plan mode without tools, streams chunks, an
 });
 
 test("runCommandCodeAcpTurn isolates per-API-key Dashboard credentials via child env without leaking host HOME", async () => {
-  const spawns: Array<{ apiKey?: string; home?: string }> = [];
+  const spawns: Array<{ apiKey?: string; home?: string; cwd: string; args: string[] }> = [];
 
-  __setCommandCodeAcpSpawnForTesting((_binary, _args, options) => {
+  __setCommandCodeAcpSpawnForTesting((_binary, args, options) => {
     spawns.push({
       apiKey: options.env?.COMMAND_CODE_API_KEY,
       home: options.env?.HOME,
+      cwd: options.cwd,
+      args,
     });
     return createFakeAcpChild((msg, child) => {
       const method = String(msg.method || "");
@@ -496,6 +540,16 @@ test("runCommandCodeAcpTurn isolates per-API-key Dashboard credentials via child
   assert.equal(spawns.length, 2, "same key reuses worker; different key spawns isolated worker");
   assert.equal(spawns[0].apiKey, "cc_go_account_a");
   assert.equal(spawns[1].apiKey, "cc_go_account_b");
+  assert.deepEqual(spawns[0].args, [...COMMAND_CODE_ACP_SPAWN_ARGS]);
+  assert.equal(spawns[0].cwd, spawns[1].cwd, "workers share a stable deterministic workspace path");
+  assert.ok(spawns[0].cwd.endsWith("omniroute-cmdc-acp-workspace"));
+  const wsSettings = JSON.parse(
+    fs.readFileSync(path.join(spawns[0].cwd, ".commandcode", "settings.json"), "utf8")
+  ) as { permissions: { deny: string[] }; "on-demand-tool-descriptions": boolean };
+  assert.equal(wsSettings["on-demand-tool-descriptions"], false);
+  for (const rule of COMMAND_CODE_BUILTIN_TOOL_DENY_RULES) {
+    assert.ok(wsSettings.permissions.deny.includes(rule), `missing deny rule ${rule}`);
+  }
   assert.ok(spawns[0].home && spawns[0].home.includes("omniroute-cmdc-home-"));
   assert.ok(spawns[1].home && spawns[1].home !== spawns[0].home);
 });

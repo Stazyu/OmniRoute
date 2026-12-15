@@ -51,6 +51,86 @@ const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
 const DEFAULT_MAX_POOL_SIZE = 4;
 
+/**
+ * Built-in `cmdc` tools denied in `.commandcode/settings.json` so proxied
+ * requests never execute shell or file tools inside the OmniRoute host/container
+ * instead of invoking the caller's bridged `mcp__client_tools__*` functions.
+ */
+export const COMMAND_CODE_BUILTIN_TOOL_DENY_RULES = [
+  "Bash",
+  "Bash(*)",
+  "Shell",
+  "Shell(*)",
+  "Read",
+  "Read(*)",
+  "Edit",
+  "Edit(*)",
+  "Write",
+  "Write(*)",
+  "Glob",
+  "Glob(*)",
+  "Grep",
+  "Grep(*)",
+  "WebFetch",
+  "WebFetch(*)",
+  "WebSearch",
+  "WebSearch(*)",
+  "NotebookEdit",
+  "Agent",
+  "Task",
+] as const;
+
+/**
+ * Fixed argv passed when spawning `cmdc acp`:
+ *   - `--no-plugins --safe-mode --no-auto-update`: avoid unrelated plugin/update side effects.
+ *   - `--config on-demand-tool-descriptions=false`: keep bridged `mcp__client_tools__*`
+ *     schemas immediately visible to the model instead of deferred behind tool search.
+ *   - `--config taste-learning=false`: keep proxied API completions stateless.
+ */
+export const COMMAND_CODE_ACP_SPAWN_ARGS = [
+  "--no-plugins",
+  "--safe-mode",
+  "--no-auto-update",
+  "--config",
+  "on-demand-tool-descriptions=false",
+  "--config",
+  "taste-learning=false",
+  "acp",
+] as const;
+
+export function buildLockedDownCmdcSettings(): Record<string, unknown> {
+  return {
+    permissions: {
+      defaultMode: "default",
+      deny: [...COMMAND_CODE_BUILTIN_TOOL_DENY_RULES],
+    },
+    "on-demand-tool-descriptions": false,
+    "taste-learning": false,
+  };
+}
+
+async function writeCmdcSettingsFile(baseDir: string): Promise<void> {
+  const settingsDir = path.join(baseDir, ".commandcode");
+  await fs.promises.mkdir(settingsDir, { recursive: true });
+  await fs.promises.writeFile(
+    path.join(settingsDir, "settings.json"),
+    `${JSON.stringify(buildLockedDownCmdcSettings(), null, 2)}\n`,
+    { encoding: "utf8", mode: 0o600 }
+  );
+}
+
+/**
+ * Deterministic empty workspace directory outside any project repo so `cmdc`'s
+ * base system prompt keeps a stable `cwd` path across workers (preserving prompt
+ * cache hits) while enforcing `.commandcode/settings.json` built-in tool deny rules.
+ */
+async function ensureStableWorkspaceDir(): Promise<string> {
+  const workspace = path.join(os.tmpdir(), "omniroute-cmdc-acp-workspace");
+  await fs.promises.mkdir(workspace, { recursive: true });
+  await writeCmdcSettingsFile(workspace);
+  return workspace;
+}
+
 type JsonRecord = Record<string, unknown>;
 
 export interface CommandCodeAcpUsage {
@@ -428,7 +508,7 @@ class CommandCodeAcpWorker {
   async start(
     timeoutMs = configuredMs("COMMAND_CODE_ACP_START_TIMEOUT_MS", DEFAULT_START_TIMEOUT_MS)
   ): Promise<void> {
-    const workspace = await fs.promises.mkdtemp(path.join(os.tmpdir(), "omniroute-cmdc-acp-"));
+    const workspace = await ensureStableWorkspaceDir();
     this.workspace = workspace;
     const binary = await ensureCommandCodeCliBinary(timeoutMs);
 
@@ -440,6 +520,7 @@ class CommandCodeAcpWorker {
         path.join(os.tmpdir(), "omniroute-cmdc-home-")
       );
       this.isolatedHome = isolatedHome;
+      await writeCmdcSettingsFile(isolatedHome);
       spawnEnv = {
         ...process.env,
         HOME: isolatedHome,
@@ -450,7 +531,10 @@ class CommandCodeAcpWorker {
 
     let child: CommandCodeAcpSpawnChild;
     try {
-      child = spawnCmdcChild(binary, ["acp"], { cwd: workspace, env: spawnEnv });
+      child = spawnCmdcChild(binary, [...COMMAND_CODE_ACP_SPAWN_ARGS], {
+        cwd: workspace,
+        env: spawnEnv,
+      });
     } catch (error) {
       const classified = classifyCommandCodeAcpError(error);
       this.markDead(classified);
@@ -892,18 +976,15 @@ class CommandCodeAcpWorker {
   }
 
   private async cleanupWorkspace(): Promise<void> {
-    const dirs = [this.workspace, this.isolatedHome].filter(
-      (dir): dir is string => typeof dir === "string" && dir.length > 0
-    );
+    // Keep the shared stable workspace directory intact for sibling workers;
+    // remove only the per-worker isolated home directory.
     this.workspace = null;
+    const homeDir = this.isolatedHome;
     this.isolatedHome = null;
-    await Promise.all(
-      dirs.map((dir) =>
-        fs.promises
-          .rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-          .catch(() => undefined)
-      )
-    );
+    if (!homeDir) return;
+    await fs.promises
+      .rm(homeDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+      .catch(() => undefined);
   }
 }
 
