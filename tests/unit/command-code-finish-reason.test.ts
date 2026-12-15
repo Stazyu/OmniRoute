@@ -12,12 +12,12 @@ const core = await import("../../src/lib/db/core.ts");
 
 const originalFetch = globalThis.fetch;
 
-// A Go-plan key: /provider/v1 answers 403, the executor falls back to /alpha/generate (NDJSON).
+// /provider/v1 answers 404, so the executor falls back to /alpha/generate (NDJSON).
 function cliFallbackFetch(cliLines: unknown[]) {
   globalThis.fetch = async (url) => {
     if (String(url).includes("/provider/v1/")) {
-      return new Response(JSON.stringify({ error: { message: "upgrade_required" } }), {
-        status: 403,
+      return new Response(JSON.stringify({ error: { message: "model_not_found" } }), {
+        status: 404,
         headers: { "Content-Type": "application/json" },
       });
     }

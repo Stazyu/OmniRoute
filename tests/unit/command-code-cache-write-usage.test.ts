@@ -32,13 +32,13 @@ type Usage = {
   cache_creation_input_tokens?: number;
 };
 
-// Go-plan key: /provider/v1 answers 403, so the executor falls back to /alpha/generate.
-function goPlanFallbackFetch(cliLines: unknown[]) {
+// Model missing from /provider/v1 (404), so the executor falls back to /alpha/generate.
+function cliFallbackFetch(cliLines: unknown[]) {
   globalThis.fetch = async (url) => {
     const urlStr = String(url);
     if (urlStr.includes("/provider/v1/chat/completions")) {
-      return new Response(JSON.stringify({ error: { code: "upgrade_required" } }), {
-        status: 403,
+      return new Response(JSON.stringify({ error: { code: "model_not_found" } }), {
+        status: 404,
         headers: { "Content-Type": "application/json" },
       });
     }
@@ -61,7 +61,7 @@ function finishWith(totalUsage: Record<string, unknown>) {
 }
 
 async function runNonStream(totalUsage: Record<string, unknown>): Promise<Usage> {
-  goPlanFallbackFetch(finishWith(totalUsage));
+  cliFallbackFetch(finishWith(totalUsage));
   const { response, url } = await (
     await getExecutor("command-code")
   ).execute({
@@ -167,7 +167,7 @@ test("Command Code emits no cache-creation field when no cache write is reported
 });
 
 test("Command Code streaming usage chunk carries the cache-write tokens", async () => {
-  goPlanFallbackFetch(
+  cliFallbackFetch(
     finishWith({
       inputTokens: 100,
       outputTokens: 20,

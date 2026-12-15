@@ -35,9 +35,7 @@ type JsonRecord = Record<string, unknown>;
 export const COMMAND_CODE_VERSION = process.env.COMMAND_CODE_VERSION?.trim() || "1.88.0";
 
 /**
- * CLI-mimic headers for the /alpha/generate fallback and the API-key probe,
- * aligned with the official CLI 1.88.0 wire format (`x-cli-environment:
- * production`, `x-cli-surface: cli`). The chat path sends none of these.
+ * Legacy /alpha/generate headers. Provider API requests and key validation never use these.
  */
 export function buildCommandCodeCliHeaders(
   apiKey: string,
@@ -969,8 +967,7 @@ export class CommandCodeExecutor extends BaseExecutor {
   }
 
   /**
-   * Fallback path when the flat provider endpoint rejects with 403/404 (e.g. a Go
-   * plan without Provider API access, or a model only served on the CLI endpoint).
+   * Legacy fallback for a model missing from the Provider API (404).
    * Rebuilds the body in Command Code's CLI shape and posts to /alpha/generate.
    */
   private async executeCliFallback(input: {
@@ -1173,9 +1170,9 @@ export class CommandCodeExecutor extends BaseExecutor {
       return { response: upstream, url, headers, transformedBody };
     }
 
-    // Fallback: If /provider/v1/chat/completions returns 403 (e.g. Go plan without Provider
-    // API access) or 404, fallback to /alpha/generate (CLI endpoint).
-    if (upstream.status === 403 || upstream.status === 404) {
+    // A 403 (including Go without API credits) is an access decision. Replaying
+    // the prompt on the CLI endpoint would hide the original provider error.
+    if (upstream.status === 404) {
       // /alpha/generate is Chat-shaped, so a Responses request must be projected
       // onto `messages` first. When it has no faithful CLI form, skip the fallback
       // and surface the upstream error rather than replaying a mangled body.

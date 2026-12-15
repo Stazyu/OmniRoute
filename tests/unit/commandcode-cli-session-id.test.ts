@@ -26,7 +26,7 @@ test.after(() => {
   fs.rmSync(TEST_DATA_DIR, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
-/** Drive one request through the 403 -> /alpha/generate fallback; return what the CLI got. */
+/** Drive one request through the 404 -> /alpha/generate fallback; return what the CLI got. */
 async function cliFallbackCall(
   body: Record<string, unknown>,
   options: {
@@ -37,7 +37,7 @@ async function cliFallbackCall(
   const cliCalls: CliCall[] = [];
   globalThis.fetch = async (url, init = {}) => {
     if (!String(url).includes("/alpha/generate")) {
-      return new Response("forbidden", { status: 403 });
+      return new Response("not found", { status: 404 });
     }
     cliCalls.push({
       headers: init.headers as Record<string, string>,

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 
 const { resolveVersionProbe, shouldUseShellForVersionProbe, isShellSafeCommand } =
   await import("../../src/lib/acp/registry.ts");
-const { getAgentById } = await import("../../src/lib/acp/registry.ts");
+const { getAgentById, getRegisteredAgentById } = await import("../../src/lib/acp/registry.ts");
 
 test("resolveVersionProbe parses quoted binary paths without shell semantics", () => {
   const probe = resolveVersionProbe(
@@ -102,6 +102,20 @@ test("isShellSafeCommand only admits plain binary names and paths", () => {
   assert.equal(isShellSafeCommand("%COMSPEC%"), false);
   assert.equal(isShellSafeCommand("a;b"), false);
   assert.equal(isShellSafeCommand(""), false);
+});
+
+test("Command Code launches the official cmdc ACP agent over stdio", () => {
+  const agent = getRegisteredAgentById("command-code");
+  assert.ok(agent);
+  assert.equal(agent.binary, "cmdc");
+  assert.deepEqual(resolveVersionProbe(agent.binary, agent.versionCommand), {
+    command: "cmdc",
+    args: ["--version"],
+  });
+  assert.deepEqual(agent.spawnArgs, ["acp"]);
+  assert.equal(agent.backendMode, "acp");
+  assert.equal(agent.protocol, "stdio");
+  assert.equal(agent.providerAlias, "cmd");
 });
 
 test("ACP inventory lists the official Antigravity CLI separately from the IDE and Gemini CLI", () => {

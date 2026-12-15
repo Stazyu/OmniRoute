@@ -1,12 +1,9 @@
 // OpenAI/Gemini-format + Bedrock provider key validators (bedrock, openai-like, command-code, gemini-like, openai-compatible).
 // Extracted from validation.ts (god-file decomposition) — top-level functions; behavior is
 // byte-identical to the original inline defs.
-import { randomUUID } from "node:crypto";
 import { getRegistryEntry } from "@omniroute/open-sse/config/providerRegistry.ts";
-import { buildCommandCodeCliHeaders } from "@omniroute/open-sse/executors/commandCode.ts";
 import {
   COMMAND_CODE_ZDR_HEADER,
-  applyCommandCodeZdrHeader,
   isCommandCodeZdrEnabled,
 } from "@omniroute/open-sse/executors/commandCode/zdr.ts";
 import {
@@ -213,8 +210,10 @@ export async function validateCommandCodeProvider({ apiKey, providerSpecificData
     entry?.models?.find((model) => model.id === "deepseek/deepseek-v4-flash")?.id ||
     "deepseek/deepseek-v4-flash";
 
-  const result = await validateDirectChatProvider({
+  return validateDirectChatProvider({
     url,
+    forbiddenError:
+      "Command Code denied API access (403). On Go, use the official CLI (cmdc) or separate API credits. GOAT and higher plans include API access.",
     providerSpecificData,
     headers: {
       "Content-Type": "application/json",
@@ -229,58 +228,6 @@ export async function validateCommandCodeProvider({ apiKey, providerSpecificData
       max_tokens: 1,
     },
   });
-
-  if (result.valid) {
-    return result;
-  }
-
-  // Fallback: Accounts on the Go plan receive 403 on /provider/v1/chat/completions
-  // because API access is restricted to Provider tier. Fallback to probing /alpha/generate.
-  try {
-    const alphaUrl = `${baseUrl}/alpha/generate`;
-    const alphaHeaders = buildCommandCodeCliHeaders(apiKey, randomUUID());
-    applyCustomUserAgent(alphaHeaders, providerSpecificData);
-    applyCommandCodeZdrHeader(alphaHeaders, providerSpecificData);
-
-    const alphaBody = {
-      config: { environment: "external" },
-      permissionMode: "standard",
-      skills: "",
-      params: {
-        model: validationModelId,
-        stream: true,
-        max_tokens: 1,
-        messages: [{ role: "user", content: "test" }],
-      },
-    };
-
-    const alphaRes = await validationWrite(alphaUrl, {
-      method: "POST",
-      headers: alphaHeaders,
-      body: JSON.stringify(alphaBody),
-    });
-
-    if (alphaRes.ok) {
-      return { valid: true, error: null, method: "command_code_alpha" };
-    }
-
-    if (alphaRes.status === 401 || alphaRes.status === 403) {
-      return { valid: false, error: "Invalid API key" };
-    }
-
-    // 400 (e.g. insufficient credits), 422, 429 indicates key is authentic and recognized
-    if (alphaRes.status === 400 || alphaRes.status === 422 || alphaRes.status === 429) {
-      return { valid: true, error: null, method: "command_code_alpha" };
-    }
-
-    if (alphaRes.status >= 500) {
-      return { valid: false, error: `Provider unavailable (${alphaRes.status})` };
-    }
-  } catch (error: any) {
-    return toValidationErrorResult(error);
-  }
-
-  return result;
 }
 
 // HuggingFace fine-grained Inference-Provider tokens are valid even when

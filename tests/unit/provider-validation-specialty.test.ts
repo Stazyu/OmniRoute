@@ -111,6 +111,20 @@ test("validateCommandCodeProvider ignores caller baseUrl and chatPath overrides"
   assert.equal(result.valid, true);
 });
 
+test("Command Code validation reports Go API access restrictions without a CLI probe", async () => {
+  const calls: string[] = [];
+  globalThis.fetch = async (url) => {
+    calls.push(String(url));
+    return Response.json({ error: { code: "upgrade_required" } }, { status: 403 });
+  };
+
+  const result = await validateCommandCodeProvider({ apiKey: "cc-key" });
+  assert.deepEqual(calls, ["https://api.commandcode.ai/provider/v1/chat/completions"]);
+  assert.equal(result.valid, false);
+  assert.match(result.error || "", /Go.*credits/i);
+  assert.doesNotMatch(result.error || "", /invalid API key/i);
+});
+
 test("validateCommandCodeProvider defaults probe model to DeepSeek flash", async () => {
   globalThis.fetch = async (_url, init = {}) => {
     const body = JSON.parse(String(init.body));
@@ -2231,52 +2245,6 @@ test("validateCommandCodeProvider rejects auth failures and provider outages", a
     valid: false,
     error: "Provider unavailable (500)",
   });
-});
-
-test("validateCommandCodeProvider falls back to /alpha/generate when /provider/v1 returns 403 (Go plan)", async () => {
-  const calls: Array<{
-    url: string;
-    headers: Record<string, string>;
-    body: Record<string, unknown>;
-  }> = [];
-  globalThis.fetch = async (url, init = {}) => {
-    const urlStr = String(url);
-    calls.push({
-      url: urlStr,
-      headers: (init.headers || {}) as Record<string, string>,
-      body: JSON.parse(String(init.body)) as Record<string, unknown>,
-    });
-
-    if (urlStr.includes("/provider/v1/chat/completions")) {
-      return new Response(
-        JSON.stringify({
-          error: {
-            message: "Your Go plan doesn't include API access.",
-            type: "permission_error",
-            code: "upgrade_required",
-          },
-        }),
-        { status: 403, headers: { "Content-Type": "application/json" } }
-      );
-    }
-
-    if (urlStr.includes("/alpha/generate")) {
-      return new Response("ok", { status: 200 });
-    }
-
-    return new Response("Not found", { status: 404 });
-  };
-
-  const result = await validateCommandCodeProvider({ apiKey: "cc_go_plan_key" });
-
-  assert.equal(result.valid, true);
-  assert.equal(result.error, null);
-  assert.equal(calls.length, 2);
-  assert.ok(calls[0].url.includes("/provider/v1/chat/completions"));
-  assert.ok(calls[1].url.includes("/alpha/generate"));
-  assert.equal(calls[1].headers["x-cli-environment"], "production");
-  assert.equal(calls[1].headers["x-command-code-version"], "1.88.0");
-  assert.equal(calls[1].body.config.environment, "external");
 });
 
 // ─── claude-web validator ────────────────────────────────────────────────────
