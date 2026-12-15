@@ -156,7 +156,11 @@ export async function POST(request) {
       // not supported" as a non-blocking warning (allow Save) instead of a hard
       // "Invalid" block — providers like lmarena / piapi have no live validator.
       return NextResponse.json(
-        { error: "Provider validation not supported", unsupported: true },
+        {
+          error: "Provider validation not supported",
+          unsupported: true,
+          ...(result.warning ? { warning: result.warning } : {}),
+        },
         { status: 400 }
       );
     }

@@ -325,7 +325,9 @@ export default function AddApiKeyModal({
       const ok = !!data.valid;
       const unsupported = !!data.unsupported;
       setValidationResult(ok ? "success" : unsupported ? "unsupported" : "failed");
-      if (provider === "byteplus") setValidationWarning(validationErrorMessage(data.warning));
+      if (provider === "byteplus" || (unsupported && data.warning)) {
+        setValidationWarning(validationErrorMessage(data.warning));
+      }
       setValidationCapabilities(
         ok && data.capabilities && typeof data.capabilities === "object" ? data.capabilities : null
       );
@@ -391,7 +393,10 @@ export default function AddApiKeyModal({
           const data = await res.json();
           isValid = !!data.valid;
           isUnsupported = !!data.unsupported;
-          warning = provider === "byteplus" ? validationErrorMessage(data.warning) : null;
+          warning =
+            provider === "byteplus" || (isUnsupported && data.warning)
+              ? validationErrorMessage(data.warning)
+              : null;
           const submitReason = validationErrorMessage(data.error);
           if (!isValid && submitReason) {
             validationError = submitReason;

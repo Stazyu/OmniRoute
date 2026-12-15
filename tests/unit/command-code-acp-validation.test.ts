@@ -82,7 +82,8 @@ test("validateCommandCodeProvider and validateProviderApiKey probe ACP locally a
     return { valid: true, error: null, version: "1.96.2", modelCount: 115 };
   });
 
-  // Remote caller must never trigger local CLI spawn (S-01).
+  // Remote caller must never trigger local CLI spawn (S-01), while returning
+  // unsupported: true so Dashboard Save still stores the key from reverse proxies.
   const remoteRes = await validateProviderApiKey({
     provider: "command-code",
     apiKey: "",
@@ -90,6 +91,11 @@ test("validateCommandCodeProvider and validateProviderApiKey probe ACP locally a
     allowLocalSpawn: false,
   });
   assert.equal(remoteRes.valid, false);
+  assert.equal(remoteRes.unsupported, true);
+  assert.match(
+    remoteRes.warning || "",
+    /unavailable from a remote connection.*save this key/i
+  );
   assert.match(remoteRes.error || "", /local caller/i);
   assert.equal(probeCalls, 0);
 
