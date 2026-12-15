@@ -6,6 +6,8 @@ import {
   COMMAND_CODE_ZDR_HEADER,
   isCommandCodeZdrEnabled,
 } from "@omniroute/open-sse/executors/commandCode/zdr.ts";
+import { probeCommandCodeAcpHealth } from "@omniroute/open-sse/executors/commandCode/acpClient.ts";
+import { isCommandCodeAcpConnection } from "@omniroute/open-sse/executors/commandCode/transport.ts";
 import {
   detectReasoningControl,
   getReasoningControlEndpointFingerprint,
@@ -200,13 +202,43 @@ export async function validateOpenAILikeProvider({
   }
 }
 
-export async function validateCommandCodeProvider({ apiKey, providerSpecificData = {} }: any) {
+export async function validateCommandCodeProvider({
+  apiKey,
+  providerSpecificData = {},
+  allowLocalSpawn = true,
+}: {
+  apiKey?: string;
+  providerSpecificData?: Record<string, unknown> | null;
+  allowLocalSpawn?: boolean;
+}) {
+  if (isCommandCodeAcpConnection({ provider: "command-code", providerSpecificData })) {
+    if (allowLocalSpawn === false) {
+      return {
+        valid: false,
+        error: "Command Code ACP validation requires a local caller.",
+      };
+    }
+    const probe = await probeCommandCodeAcpHealth();
+    return probe.valid
+      ? { valid: true, error: null, method: "command_code_acp" }
+      : {
+          valid: false,
+          error:
+            probe.error ||
+            "Command Code CLI (cmdc) ACP probe failed. Ensure `cmdc` is installed and signed in.",
+        };
+  }
+
   const entry = getRegistryEntry("command-code");
   const baseUrl = normalizeBaseUrl(entry?.baseUrl || "https://api.commandcode.ai");
   const chatPath = entry?.chatPath || "/provider/v1/chat/completions";
   const url = `${baseUrl}${chatPath.startsWith("/") ? chatPath : `/${chatPath}`}`;
+  const customValidationModel =
+    typeof providerSpecificData?.validationModelId === "string"
+      ? providerSpecificData.validationModelId
+      : "";
   const validationModelId =
-    providerSpecificData?.validationModelId ||
+    customValidationModel ||
     entry?.models?.find((model) => model.id === "deepseek/deepseek-v4-flash")?.id ||
     "deepseek/deepseek-v4-flash";
 

@@ -1,4 +1,5 @@
 import { getCodeBuddyApiKey } from "@omniroute/open-sse/executors/codebuddy/credentials.ts";
+import { isCommandCodeAcpConnection } from "@omniroute/open-sse/executors/commandCode/transport.ts";
 import { probeCodeBuddyApiKey } from "@omniroute/open-sse/services/usage/codebuddyConfig.ts";
 import { getEmbeddingProvider } from "@omniroute/open-sse/config/embeddingRegistry.ts";
 import { getRegistryEntry } from "@omniroute/open-sse/config/providerRegistry.ts";
@@ -231,7 +232,9 @@ export async function validateProviderApiKey({
   credentials = {},
 }: any) {
   provider = typeof provider === "string" ? resolveProviderId(provider) : provider;
-  const requiresApiKey = !providerAllowsOptionalApiKey(provider);
+  const requiresApiKey =
+    !providerAllowsOptionalApiKey(provider) &&
+    !isCommandCodeAcpConnection({ provider, providerSpecificData });
   const isLocal = isLocalProvider(provider);
 
   if (!provider || (requiresApiKey && !apiKey)) {
@@ -308,7 +311,12 @@ export async function validateProviderApiKey({
     qoder: validateQoderProvider,
     kiro: validateKiroProvider,
     freebuff: validateFreebuffProvider,
-    "command-code": validateCommandCodeProvider,
+    // S-01: forward allowLocalSpawn so remote callers cannot trigger local `cmdc acp` spawns.
+    "command-code": (args: {
+      apiKey?: string;
+      providerSpecificData?: Record<string, unknown> | null;
+      allowLocalSpawn?: boolean;
+    }) => validateCommandCodeProvider(args),
     huggingface: validateHuggingFaceProvider,
     // #11002: Dify serves no OpenAI-compatible route — only POST /v1/chat-messages.
     // The generic OpenAI-like probe 404s on /v1/models and /v1/chat/completions,
