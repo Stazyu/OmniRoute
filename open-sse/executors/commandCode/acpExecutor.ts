@@ -735,6 +735,7 @@ export async function executeCommandCodeViaAcp(
       tools: parsed.tools,
       apiKey: input.apiKey,
       effort: parsed.effort,
+      continuation: parsed.continuation,
       signal: callbacks?.signal ?? input.signal ?? undefined,
       onThought: callbacks?.onThought,
       onText: callbacks?.onText,
