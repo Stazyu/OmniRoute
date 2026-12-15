@@ -34,6 +34,7 @@ import { providerAllowsOptionalApiKey } from "@/shared/constants/providers";
 import { shouldUseApiKeyConnectionTest } from "./webSessionTestDispatch";
 import { testCodexAppServerConnection, makeDiagnosis } from "./codexAppServerHealth";
 import { testAgyAcpConnection } from "./agyAcpHealth";
+import { testCommandCodeAcpConnection } from "./commandCodeAcpHealth";
 import { persistConnectionTestHealth } from "./connectionTestHealth";
 import { lockModelIfPerModelQuota } from "@omniroute/open-sse/services/accountFallback.ts";
 import { clearTestedBreakers } from "@/lib/resilience/clearTestedBreakers";
@@ -1059,9 +1060,13 @@ export async function testSingleConnection(
     // Deliberately outside runWithProxyContext: the probe is a local CLI
     // process, and the connection's proxy belongs to OmniRoute's own egress —
     // the CLI has its own.
-    const acpResult = await testAgyAcpConnection(connection, {
-      allowLocalSpawn: options.allowLocalSpawn ?? true,
-    });
+    const acpResult =
+      (await testAgyAcpConnection(connection, {
+        allowLocalSpawn: options.allowLocalSpawn ?? true,
+      })) ??
+      (await testCommandCodeAcpConnection(connection, {
+        allowLocalSpawn: options.allowLocalSpawn ?? true,
+      }));
 
     if (acpResult) {
       result = acpResult;

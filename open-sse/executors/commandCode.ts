@@ -29,6 +29,7 @@ import { applyReasoningEffortRecovery } from "./base/reasoningEffortRecovery.ts"
 import { applyFieldDowngradeRecovery } from "./base/fieldDowngradeRecovery.ts";
 import { peekCommandCodeCliStream } from "./commandCode/cliEmbeddedError.ts";
 import { commandCodeSessionId } from "./commandCode/sessionId.ts";
+import { executeCommandCodeViaAcp, resolveCommandCodeTransport } from "./commandCode/acpExecutor.ts";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -1122,21 +1123,18 @@ export class CommandCodeExecutor extends BaseExecutor {
     upstreamExtraHeaders,
     clientHeaders,
   }: ExecuteInput) {
+    if (resolveCommandCodeTransport(credentials) === "acp") {
+      return executeCommandCodeViaAcp({ model, body, stream, signal });
+    }
     const apiKey = credentials?.apiKey || credentials?.accessToken;
     if (!apiKey) throw new Error("Command Code API key required");
 
     const abortSignal = signal || undefined;
-    // One wire model id for the whole request: endpoint selection (buildUrl below)
-    // and body translation must agree. The body may carry a payload-rule rewrite
-    // (alias -> real id, #12826) or a provider-prefixed id (`cmd/...`), and
-    // selecting the endpoint from the un-rewritten `model` would send a Claude
-    // body to the chat endpoint (or the reverse).
+    // Resolve one wire model id so endpoint selection and body translation agree (#12826).
     const wireModel = resolveCommandCodeWireModel(body, model);
     const sanitizedBody = sanitizeReasoningEffortForProvider(body, this.provider, wireModel);
     const { body: initialTransformedBody } = buildOpenAiBody(wireModel, sanitizedBody, stream);
-    // Route by body shape: a Responses-shaped body (targetFormat openai-responses)
-    // must hit /provider/v1/responses, where `reasoning: {"effort":"none"}` is
-    // honored; the chat endpoint silently drops it.
+    // Responses-shaped bodies hit /provider/v1/responses so reasoning.effort="none" is honored.
     const url = isResponsesShapedBody(initialTransformedBody)
       ? this.buildResponsesUrl()
       : this.buildUrl(wireModel);

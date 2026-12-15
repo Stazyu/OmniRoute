@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { BYTEPLUS_ENDPOINT_MODES } from "@omniroute/open-sse/config/byteplus.ts";
+import { commandCodeTransportOf } from "@omniroute/open-sse/services/commandCodeTransport.ts";
 import { jamaiBaseProjectIdSchema } from "@omniroute/open-sse/config/providers/registry/jamaibase/index.ts";
 import {
   MODEL_SUPPORTED_ENDPOINT_VALUES,
@@ -119,15 +120,19 @@ export const createProviderSchema = z
   })
   .superRefine((data, ctx) => {
     const apiKey = typeof data.apiKey === "string" ? data.apiKey.trim() : "";
-    const catalogAllowsOptionalKey = providerAllowsOptionalApiKey(resolveProviderId(data.provider));
-    if (data.allowNoCredential === true && !catalogAllowsOptionalKey) {
+    const resolvedProvider = resolveProviderId(data.provider);
+    const catalogAllowsOptionalKey = providerAllowsOptionalApiKey(resolvedProvider);
+    const isCommandCodeAcp =
+      resolvedProvider === "command-code" &&
+      commandCodeTransportOf(data.providerSpecificData) === "acp";
+    if (data.allowNoCredential === true && !catalogAllowsOptionalKey && !isCommandCodeAcp) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: "This provider does not allow a connection without a credential",
         path: ["allowNoCredential"],
       });
     }
-    if (!catalogAllowsOptionalKey && apiKey.length === 0) {
+    if (!catalogAllowsOptionalKey && !isCommandCodeAcp && apiKey.length === 0) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         message: "API key is required",
@@ -921,6 +926,8 @@ export const validateProviderApiKeySchema = z
     connectorName: z.string().trim().max(200).optional(),
     // Command Code per-connection Zero Data Retention: probe with `x-cmd-zdr: 1`.
     zdrEnabled: z.boolean().optional(),
+    // Opt-in transport (`acp` runs local CLI `cmdc acp` instead of HTTP Provider API).
+    transport: z.enum(["http", "acp"]).optional(),
     accountId: z.string().trim().max(200).optional(),
   })
   .superRefine((data, ctx) => {
