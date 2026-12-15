@@ -1,16 +1,21 @@
 /**
- * Per-turn loopback HTTP MCP bridge for Command Code ACP (`cmdc acp`).
+ * Loopback HTTP MCP bridge for Command Code ACP (`cmdc acp`).
  *
  * `cmdc acp` natively supports `mcpServers: [{ type: "http", name, url, headers }]`
  * in `session/new`. When a `/v1/chat/completions` (or Messages / Responses) caller
  * declares function tools, we start an ephemeral loopback HTTP MCP server bound to
  * `127.0.0.1:0` behind a random path token and expose those client tools to `cmdc`.
  *
- * When the model invokes one or more of our bridged tools:
- *   1. `tools/call` captures each tool call (`name`, `arguments`, synthetic `id`),
- *   2. answers with an empty tool result so `cmdc` does not retry it as a broken server,
- *   3. triggers a short debounced handoff callback so sibling parallel tool calls in
- *      the same turn are all collected before the ACP client sends `session/cancel`.
+ * Two handoff modes are supported:
+ *   - Stateless cancel mode (default when `pauseOnToolCall` is false):
+ *       `tools/call` captures each tool call, replies with an empty result, and fires
+ *       `onToolCallsReady()` so the ACP client cancels & closes the session.
+ *   - Persistent pause mode (`pauseOnToolCall: true`):
+ *       `tools/call` holds the HTTP response open on a deferred Promise until the
+ *       caller's next HTTP request supplies matching tool results via
+ *       `supplyToolResults()`. Once supplied, `cmdc` receives the real tool output
+ *       and continues inside the same ACP session / `threadId`, preserving upstream
+ *       prompt KV-cache hits across multi-turn tool loops.
  */
 import crypto from "node:crypto";
 import http from "node:http";
@@ -32,14 +37,31 @@ export interface CapturedCommandCodeToolCall {
   arguments: Record<string, unknown>;
 }
 
+export interface CommandCodeMcpToolResult {
+  text: string;
+  images?: Array<{ mimeType: string; data: string }>;
+  isError?: boolean;
+}
+
 export interface CommandCodeMcpBridgeHandle {
   serverName: string;
   url: string;
   getCapturedCalls: () => CapturedCommandCodeToolCall[];
+  supplyToolResults: (resultsById: Map<string, CommandCodeMcpToolResult>) => void;
+  clearSuppliedResults: () => void;
+  abortPendingCalls: (reason?: string) => void;
   close: () => Promise<void>;
 }
 
 type JsonRecord = Record<string, unknown>;
+
+interface PendingToolHttpCall {
+  id: string;
+  name: string;
+  arguments: Record<string, unknown>;
+  rpcId: unknown;
+  res: http.ServerResponse;
+}
 
 function isRecord(value: unknown): value is JsonRecord {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -80,6 +102,7 @@ function readRequestBody(req: http.IncomingMessage): Promise<string> {
 }
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
+  if (res.writableEnded || res.destroyed) return;
   const body = JSON.stringify(payload);
   res.writeHead(status, {
     "Content-Type": "application/json",
@@ -88,29 +111,92 @@ function sendJson(res: http.ServerResponse, status: number, payload: unknown): v
   res.end(body);
 }
 
+function formatMcpToolResultPayload(result: CommandCodeMcpToolResult): Record<string, unknown> {
+  const content: Array<Record<string, unknown>> = [];
+  if (result.text.length > 0 || !result.images?.length) {
+    content.push({ type: "text", text: result.text });
+  }
+  for (const image of result.images ?? []) {
+    content.push({
+      type: "image",
+      data: image.data,
+      mimeType: image.mimeType,
+    });
+  }
+  return {
+    content,
+    ...(result.isError ? { isError: true } : {}),
+  };
+}
+
 /**
- * Start a per-turn loopback HTTP MCP bridge exposing `tools` to `cmdc acp`.
+ * Start a loopback HTTP MCP bridge exposing `tools` to `cmdc acp`.
  */
 export async function startCommandCodeMcpBridge(options: {
   tools: CommandCodeBridgeTool[];
-  onToolCallsReady: () => void;
+  onToolCallsReady: (calls: CapturedCommandCodeToolCall[]) => void;
   handoffDebounceMs?: number;
+  pauseOnToolCall?: boolean;
+  resolveToolCallId?: (name: string, args: Record<string, unknown>) => string | null;
 }): Promise<CommandCodeMcpBridgeHandle> {
   const token = crypto.randomBytes(24).toString("hex");
   const expectedPath = `/${token}`;
   const captured: CapturedCommandCodeToolCall[] = [];
+  const pauseOnToolCall = Boolean(options.pauseOnToolCall);
   const debounceMs = options.handoffDebounceMs ?? DEFAULT_HANDOFF_DEBOUNCE_MS;
+  const pendingCalls = new Map<string, PendingToolHttpCall>();
+  const suppliedResults = new Map<string, CommandCodeMcpToolResult>();
+  let batchCaptured: CapturedCommandCodeToolCall[] = [];
   let handoffTimer: ReturnType<typeof setTimeout> | null = null;
   let closed = false;
+
+  const flushHandoff = () => {
+    handoffTimer = null;
+    if (closed) return;
+    const calls = batchCaptured.map((call) => ({ ...call }));
+    batchCaptured = [];
+    if (calls.length > 0) {
+      options.onToolCallsReady(calls);
+    }
+  };
 
   const scheduleHandoff = () => {
     if (closed) return;
     if (handoffTimer) clearTimeout(handoffTimer);
-    handoffTimer = setTimeout(() => {
-      handoffTimer = null;
-      if (!closed) options.onToolCallsReady();
-    }, debounceMs);
+    handoffTimer = setTimeout(flushHandoff, debounceMs);
     handoffTimer.unref?.();
+  };
+
+  const resolvePendingCall = (
+    pending: PendingToolHttpCall,
+    result: CommandCodeMcpToolResult
+  ): void => {
+    pendingCalls.delete(pending.id);
+    sendJson(pending.res, 200, {
+      jsonrpc: "2.0",
+      id: pending.rpcId,
+      result: formatMcpToolResultPayload(result),
+    });
+  };
+
+  const abortPendingCalls = (reason = "MCP tool handoff aborted"): void => {
+    if (handoffTimer) {
+      clearTimeout(handoffTimer);
+      handoffTimer = null;
+    }
+    batchCaptured = [];
+    suppliedResults.clear();
+    for (const pending of pendingCalls.values()) {
+      sendJson(pending.res, 200, {
+        jsonrpc: "2.0",
+        id: pending.rpcId,
+        result: {
+          content: [{ type: "text", text: reason }],
+          isError: true,
+        },
+      });
+    }
+    pendingCalls.clear();
   };
 
   const server = http.createServer((req, res) => {
@@ -190,11 +276,62 @@ export async function startCommandCodeMcpBridge(options: {
             ? rawName.slice(COMMAND_CODE_MCP_TOOL_PREFIX.length)
             : rawName;
           const args = isRecord(params.arguments) ? params.arguments : {};
-          captured.push({
-            id: `call_${crypto.randomBytes(12).toString("hex")}`,
+          const resolvedId =
+            options.resolveToolCallId?.(bareName, args) ||
+            `call_${crypto.randomBytes(12).toString("hex")}`;
+
+          if (pauseOnToolCall) {
+            const preSupplied = suppliedResults.get(resolvedId);
+            if (preSupplied !== undefined) {
+              suppliedResults.delete(resolvedId);
+              sendJson(res, 200, {
+                jsonrpc: "2.0",
+                id,
+                result: formatMcpToolResultPayload(preSupplied),
+              });
+              return;
+            }
+
+            if (closed) {
+              sendJson(res, 200, {
+                jsonrpc: "2.0",
+                id,
+                result: { content: [{ type: "text", text: "MCP bridge closed" }], isError: true },
+              });
+              return;
+            }
+
+            const callRecord: CapturedCommandCodeToolCall = {
+              id: resolvedId,
+              name: bareName,
+              arguments: args,
+            };
+            captured.push(callRecord);
+            batchCaptured.push(callRecord);
+            pendingCalls.set(resolvedId, {
+              id: resolvedId,
+              name: bareName,
+              arguments: args,
+              rpcId: id,
+              res,
+            });
+            res.once("close", () => {
+              const current = pendingCalls.get(resolvedId);
+              if (current && current.res === res) {
+                pendingCalls.delete(resolvedId);
+              }
+            });
+            scheduleHandoff();
+            return;
+          }
+
+          const callRecord: CapturedCommandCodeToolCall = {
+            id: resolvedId,
             name: bareName,
             arguments: args,
-          });
+          };
+          captured.push(callRecord);
+          batchCaptured.push(callRecord);
           scheduleHandoff();
           sendJson(res, 200, {
             jsonrpc: "2.0",
@@ -218,6 +355,11 @@ export async function startCommandCodeMcpBridge(options: {
       });
   });
 
+  // Disable Node's default 5-minute requestTimeout so long client tool executions
+  // (e.g. build/test commands in a coding agent) never get cut off prematurely by http.Server.
+  server.requestTimeout = 0;
+  server.headersTimeout = 60_000;
+
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", () => {
@@ -236,13 +378,26 @@ export async function startCommandCodeMcpBridge(options: {
     serverName: COMMAND_CODE_MCP_SERVER_NAME,
     url: `http://127.0.0.1:${address.port}${expectedPath}`,
     getCapturedCalls: () => captured.map((call) => ({ ...call })),
+    supplyToolResults: (resultsById) => {
+      if (closed) return;
+      for (const [toolCallId, result] of resultsById.entries()) {
+        const pending = pendingCalls.get(toolCallId);
+        if (pending) {
+          resolvePendingCall(pending, result);
+        } else {
+          suppliedResults.set(toolCallId, result);
+        }
+      }
+    },
+    clearSuppliedResults: () => {
+      suppliedResults.clear();
+    },
+    abortPendingCalls,
     close: async () => {
       if (closed) return;
       closed = true;
-      if (handoffTimer) {
-        clearTimeout(handoffTimer);
-        handoffTimer = null;
-      }
+      abortPendingCalls("MCP bridge closed");
+      server.closeAllConnections?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };

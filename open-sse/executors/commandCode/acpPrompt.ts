@@ -11,18 +11,30 @@
  *     renderer emits the exact format OmniRoute's response translator expects,
  *   - native ACP `prompt` blocks (`text` + `image` for base64 data URIs),
  *   - normalized `tools` + `toolChoiceDirective` for the loopback HTTP MCP bridge,
- *   - `effort` mapped onto `cmdc`'s ACP `effort` config values (`default|off|low|high|max`).
+ *   - `effort` mapped onto `cmdc`'s ACP `effort` config values (`default|off|low|high|max`),
+ *   - `continuation` hashes + delta/tool-result slices so `commandCodeAcpClient` can
+ *     reuse live ACP sessions across multi-turn chats and paused MCP tool loops.
  */
+import crypto from "node:crypto";
+
 import { getModelTargetFormat } from "../../config/providerModels.ts";
 import type {
+  CommandCodeAcpContinuation,
   CommandCodeAcpEffort,
+  CommandCodeAcpFollowUpResume,
   CommandCodeAcpPromptBlock,
-} from "../../services/commandCodeAcpClient.ts";
+  CommandCodeAcpToolResultEntry,
+  CommandCodeAcpToolResume,
+} from "../../services/commandCodeAcpSession.ts";
 import type { CommandCodeBridgeTool } from "../../services/commandCodeAcpMcpBridge.ts";
 import { isResponsesShapedBody } from "./responsesProjection.ts";
 import { normalizeCommandCodeWireModel } from "./vision.ts";
 
-export type { CommandCodeAcpEffort, CommandCodeAcpPromptBlock };
+export type {
+  CommandCodeAcpContinuation,
+  CommandCodeAcpEffort,
+  CommandCodeAcpPromptBlock,
+};
 
 export type CommandCodeAcpWireFormat = "openai" | "claude" | "openai-responses";
 
@@ -33,6 +45,7 @@ export interface ParsedCommandCodeAcpRequest {
   tools: CommandCodeBridgeTool[];
   requiredToolNames: string[] | null;
   effort?: CommandCodeAcpEffort;
+  continuation: CommandCodeAcpContinuation;
 }
 
 type JsonRecord = Record<string, unknown>;
@@ -61,6 +74,10 @@ function isRecord(value: unknown): value is JsonRecord {
 
 function asString(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function sha256(value: string): string {
+  return crypto.createHash("sha256").update(value).digest("hex");
 }
 
 function parseImageDataUri(url: string): { mimeType: string; data: string } | null {
@@ -203,31 +220,83 @@ interface NormalizedTurn {
   text: string;
   images: Array<{ mimeType: string; data: string }>;
   toolCallId?: string;
+  /** Pure assistant text excluding synthetic `[Tool call ...]` markers (for edit checks). */
+  assistantText?: string;
+  /** True when an assistant turn includes one or more tool calls. */
+  hasToolCalls?: boolean;
+  /** Structured tool results when this turn carries tool outputs (OpenAI/Responses/Anthropic). */
+  toolResults?: CommandCodeAcpToolResultEntry[];
+  /** True when an Anthropic user turn mixes extra text/images alongside `tool_result` blocks. */
+  hasNonToolUserContent?: boolean;
 }
 
-function extractTextAndImagesFromContent(content: unknown): {
+interface ExtractedContent {
   text: string;
+  plainText: string;
   images: Array<{ mimeType: string; data: string }>;
-} {
-  if (typeof content === "string") return { text: content, images: [] };
+  hasToolUse: boolean;
+  toolResults: CommandCodeAcpToolResultEntry[];
+  hasNonToolContent: boolean;
+}
+
+function extractTextAndImagesFromContent(content: unknown): ExtractedContent {
+  if (typeof content === "string") {
+    return {
+      text: content,
+      plainText: content,
+      images: [],
+      hasToolUse: false,
+      toolResults: [],
+      hasNonToolContent: content.trim().length > 0,
+    };
+  }
   if (!Array.isArray(content)) {
-    if (content === null || content === undefined) return { text: "", images: [] };
-    return { text: JSON.stringify(content), images: [] };
+    if (content === null || content === undefined) {
+      return {
+        text: "",
+        plainText: "",
+        images: [],
+        hasToolUse: false,
+        toolResults: [],
+        hasNonToolContent: false,
+      };
+    }
+    const serialized = JSON.stringify(content);
+    return {
+      text: serialized,
+      plainText: serialized,
+      images: [],
+      hasToolUse: false,
+      toolResults: [],
+      hasNonToolContent: serialized.length > 0,
+    };
   }
 
   const textParts: string[] = [];
+  const plainTextParts: string[] = [];
   const images: Array<{ mimeType: string; data: string }> = [];
+  const toolResults: CommandCodeAcpToolResultEntry[] = [];
+  let hasToolUse = false;
+  let hasNonToolContent = false;
 
   for (const part of content) {
     if (typeof part === "string") {
-      if (part) textParts.push(part);
+      if (part) {
+        textParts.push(part);
+        plainTextParts.push(part);
+        if (part.trim()) hasNonToolContent = true;
+      }
       continue;
     }
     if (!isRecord(part)) continue;
     const type = asString(part.type);
     if (type === "text" || type === "input_text" || type === "output_text") {
       const t = asString(part.text);
-      if (t) textParts.push(t);
+      if (t) {
+        textParts.push(t);
+        plainTextParts.push(t);
+        if (t.trim()) hasNonToolContent = true;
+      }
     } else if (type === "image_url") {
       const rawUrl =
         typeof part.image_url === "string"
@@ -236,22 +305,37 @@ function extractTextAndImagesFromContent(content: unknown): {
             ? asString(part.image_url.url)
             : "";
       const parsed = parseImageDataUri(rawUrl);
-      if (parsed) images.push(parsed);
-      else if (rawUrl) textParts.push(`[Image URL: ${rawUrl}]`);
+      if (parsed) {
+        images.push(parsed);
+        hasNonToolContent = true;
+      } else if (rawUrl) {
+        textParts.push(`[Image URL: ${rawUrl}]`);
+        hasNonToolContent = true;
+      }
     } else if (type === "input_image") {
       const rawUrl = asString(part.image_url);
       const parsed = parseImageDataUri(rawUrl);
-      if (parsed) images.push(parsed);
-      else if (rawUrl) textParts.push(`[Image URL: ${rawUrl}]`);
+      if (parsed) {
+        images.push(parsed);
+        hasNonToolContent = true;
+      } else if (rawUrl) {
+        textParts.push(`[Image URL: ${rawUrl}]`);
+        hasNonToolContent = true;
+      }
     } else if (type === "image" && isRecord(part.source)) {
       if (part.source.type === "base64") {
         const mimeType = asString(part.source.media_type) || "image/png";
         const data = asString(part.source.data);
-        if (data) images.push({ mimeType, data });
+        if (data) {
+          images.push({ mimeType, data });
+          hasNonToolContent = true;
+        }
       } else if (part.source.type === "url" && asString(part.source.url)) {
         textParts.push(`[Image URL: ${asString(part.source.url)}]`);
+        hasNonToolContent = true;
       }
     } else if (type === "tool_use") {
+      hasToolUse = true;
       const name = asString(part.name) || "tool";
       const id = asString(part.id);
       const inputJson = JSON.stringify(part.input ?? {});
@@ -261,12 +345,27 @@ function extractTextAndImagesFromContent(content: unknown): {
       const nested = extractTextAndImagesFromContent(part.content);
       images.push(...nested.images);
       textParts.push(`[Tool result${id ? ` for ${id}` : ""}]: ${nested.text}`);
+      if (id) {
+        toolResults.push({
+          toolCallId: id,
+          text: nested.text,
+          images: nested.images.length > 0 ? nested.images : undefined,
+          ...(part.is_error === true ? { isError: true } : {}),
+        });
+      }
     } else if (type === "thinking") {
       // Omit prior assistant thinking blocks to keep prompt focused.
     }
   }
 
-  return { text: textParts.join("\n"), images };
+  return {
+    text: textParts.join("\n"),
+    plainText: plainTextParts.join("\n"),
+    images,
+    hasToolUse,
+    toolResults,
+    hasNonToolContent,
+  };
 }
 
 function normalizeMessagesFromBody(
@@ -298,21 +397,46 @@ function normalizeMessagesFromBody(
           turns.push({
             role: "assistant",
             text: `[Tool call${callId ? ` ${callId}` : ""}: ${name}(${args})]`,
+            assistantText: "",
+            hasToolCalls: true,
             images: [],
           });
         } else if (type === "function_call_output") {
           const callId = asString(item.call_id);
           const output =
             typeof item.output === "string" ? item.output : JSON.stringify(item.output ?? "");
-          turns.push({ role: "tool", toolCallId: callId || undefined, text: output, images: [] });
+          turns.push({
+            role: "tool",
+            toolCallId: callId || undefined,
+            text: output,
+            images: [],
+            ...(callId ? { toolResults: [{ toolCallId: callId, text: output }] } : {}),
+          });
         } else {
           const role = asString(item.role) || "user";
           const extracted = extractTextAndImagesFromContent(item.content);
           if (role === "system" || role === "developer") {
             if (extracted.text.trim()) systemParts.push(extracted.text.trim());
+          } else if (role === "assistant") {
+            turns.push({
+              role: "assistant",
+              text: extracted.text,
+              assistantText: extracted.plainText,
+              hasToolCalls: extracted.hasToolUse,
+              images: extracted.images,
+            });
           } else {
-            const normalizedRole = role === "assistant" ? "assistant" : "user";
-            turns.push({ role: normalizedRole, text: extracted.text, images: extracted.images });
+            turns.push({
+              role: "user",
+              text: extracted.text,
+              images: extracted.images,
+              ...(extracted.toolResults.length > 0
+                ? {
+                    toolResults: extracted.toolResults,
+                    hasNonToolUserContent: extracted.hasNonToolContent,
+                  }
+                : {}),
+            });
           }
         }
       }
@@ -338,6 +462,18 @@ function normalizeMessagesFromBody(
         toolCallId,
         text: extracted.text,
         images: extracted.images,
+        ...(toolCallId
+          ? {
+              toolResults: [
+                {
+                  toolCallId,
+                  text: extracted.text,
+                  images: extracted.images.length > 0 ? extracted.images : undefined,
+                  ...(msg.is_error === true ? { isError: true } : {}),
+                },
+              ],
+            }
+          : {}),
       });
       continue;
     }
@@ -345,7 +481,9 @@ function normalizeMessagesFromBody(
     if (role === "assistant") {
       const parts: string[] = [];
       if (extracted.text) parts.push(extracted.text);
-      if (Array.isArray(msg.tool_calls)) {
+      let hasToolCalls = extracted.hasToolUse;
+      if (Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0) {
+        hasToolCalls = true;
         for (const tc of msg.tool_calls) {
           if (!isRecord(tc)) continue;
           const fn = isRecord(tc.function) ? tc.function : {};
@@ -356,11 +494,27 @@ function normalizeMessagesFromBody(
           parts.push(`[Tool call${id ? ` ${id}` : ""}: ${name}(${args})]`);
         }
       }
-      turns.push({ role: "assistant", text: parts.join("\n"), images: extracted.images });
+      turns.push({
+        role: "assistant",
+        text: parts.join("\n"),
+        assistantText: extracted.plainText,
+        hasToolCalls,
+        images: extracted.images,
+      });
       continue;
     }
 
-    turns.push({ role: "user", text: extracted.text, images: extracted.images });
+    turns.push({
+      role: "user",
+      text: extracted.text,
+      images: extracted.images,
+      ...(extracted.toolResults.length > 0
+        ? {
+            toolResults: extracted.toolResults,
+            hasNonToolUserContent: extracted.hasNonToolContent,
+          }
+        : {}),
+    });
   }
 
   return { systemParts, turns };
@@ -374,27 +528,13 @@ function formatTurnLabel(turn: NormalizedTurn): string {
   return "User";
 }
 
-function buildPromptBlocks(options: {
-  systemParts: string[];
-  turns: NormalizedTurn[];
-  tools: CommandCodeBridgeTool[];
-  directive: string;
-}): CommandCodeAcpPromptBlock[] {
-  const { systemParts, turns, tools, directive } = options;
-  const sections: string[] = [];
+function renderTurnsToPromptBlocks(
+  turns: NormalizedTurn[],
+  prefixSections: string[] = []
+): CommandCodeAcpPromptBlock[] {
+  const sections = [...prefixSections];
   const allImages: Array<{ mimeType: string; data: string }> = [];
 
-  const guard = buildProxyGuard(tools);
-  const instructions = [guard, ...systemParts, directive].filter((s) => s.trim().length > 0);
-  if (instructions.length > 0) {
-    sections.push(
-      `<external_system_instructions>\n${instructions.join("\n\n")}\n</external_system_instructions>`
-    );
-  }
-
-  // Render every turn using the same append-only `Role: body` format for both
-  // single-turn and multi-turn requests so Turn 1 stays an exact byte-for-byte
-  // prefix of Turn 2+ (preventing prompt-cache invalidation across turns).
   for (const turn of turns) {
     allImages.push(...turn.images);
     const label = formatTurnLabel(turn);
@@ -410,10 +550,135 @@ function buildPromptBlocks(options: {
   for (const image of allImages) {
     prompt.push({ type: "image", mimeType: image.mimeType, data: image.data });
   }
+  return prompt;
+}
+
+function buildPromptBlocks(options: {
+  systemParts: string[];
+  turns: NormalizedTurn[];
+  tools: CommandCodeBridgeTool[];
+  directive: string;
+}): { prompt: CommandCodeAcpPromptBlock[]; instructions: string[] } {
+  const { systemParts, turns, tools, directive } = options;
+  const guard = buildProxyGuard(tools);
+  const instructions = [guard, ...systemParts, directive].filter((s) => s.trim().length > 0);
+  const prefixSections =
+    instructions.length > 0
+      ? [`<external_system_instructions>\n${instructions.join("\n\n")}\n</external_system_instructions>`]
+      : [];
+
+  // Render every turn using the same append-only `Role: body` format for both
+  // single-turn and multi-turn requests so Turn 1 stays an exact byte-for-byte
+  // prefix of Turn 2+ (preventing prompt-cache invalidation across turns).
+  const prompt = renderTurnsToPromptBlocks(turns, prefixSections);
   if (prompt.length === 0) {
     prompt.push({ type: "text", text: "Hello" });
   }
-  return prompt;
+  return { prompt, instructions };
+}
+
+function canonicalTurnHashInput(turn: NormalizedTurn): string {
+  return JSON.stringify({
+    role: turn.role,
+    text: turn.text,
+    toolCallId: turn.toolCallId ?? null,
+    images: turn.images.map((img) => ({ mimeType: img.mimeType, hash: sha256(img.data) })),
+  });
+}
+
+function isPureToolResultTurn(turn: NormalizedTurn): boolean {
+  if (!turn.toolResults || turn.toolResults.length === 0) return false;
+  if (turn.role === "tool") return true;
+  if (turn.role === "user" && !turn.hasNonToolUserContent) return true;
+  return false;
+}
+
+function buildContinuation(options: {
+  instructions: string[];
+  tools: CommandCodeBridgeTool[];
+  turns: NormalizedTurn[];
+}): CommandCodeAcpContinuation {
+  const { instructions, tools, turns } = options;
+  const configHash = sha256(
+    JSON.stringify({
+      instructions,
+      tools: tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description ?? "",
+        inputSchema: tool.inputSchema,
+      })),
+    })
+  );
+
+  const prefixHashes: string[] = [configHash];
+  for (let i = 0; i < turns.length; i++) {
+    prefixHashes.push(sha256(`${prefixHashes[i]}\0${canonicalTurnHashInput(turns[i])}`));
+  }
+
+  let toolResume: CommandCodeAcpToolResume | null = null;
+  let toolResultsStart = turns.length;
+  while (toolResultsStart > 0 && isPureToolResultTurn(turns[toolResultsStart - 1])) {
+    toolResultsStart -= 1;
+  }
+  if (toolResultsStart < turns.length && toolResultsStart > 0) {
+    let assistantStart = toolResultsStart;
+    let sawAssistantToolCalls = false;
+    while (assistantStart > 0 && turns[assistantStart - 1].role === "assistant") {
+      assistantStart -= 1;
+      if (turns[assistantStart].hasToolCalls) {
+        sawAssistantToolCalls = true;
+      }
+    }
+    if (sawAssistantToolCalls && assistantStart < toolResultsStart) {
+      const results: CommandCodeAcpToolResultEntry[] = [];
+      for (let i = toolResultsStart; i < turns.length; i++) {
+        if (turns[i].toolResults) {
+          results.push(...turns[i].toolResults);
+        }
+      }
+      if (results.length > 0) {
+        toolResume = {
+          beforeAssistantTurnIndex: assistantStart,
+          beforeAssistantPrefixHash: prefixHashes[assistantStart],
+          results,
+        };
+      }
+    }
+  }
+
+  let followUpResume: CommandCodeAcpFollowUpResume | null = null;
+  if (!toolResume && turns.length >= 2) {
+    let newUserStart = turns.length;
+    while (
+      newUserStart > 0 &&
+      turns[newUserStart - 1].role === "user" &&
+      (!turns[newUserStart - 1].toolResults || turns[newUserStart - 1].toolResults.length === 0)
+    ) {
+      newUserStart -= 1;
+    }
+    if (newUserStart < turns.length && newUserStart > 0) {
+      const prevAssistant = turns[newUserStart - 1];
+      if (prevAssistant.role === "assistant" && !prevAssistant.hasToolCalls) {
+        const deltaPrompt = renderTurnsToPromptBlocks(turns.slice(newUserStart));
+        if (deltaPrompt.length > 0) {
+          followUpResume = {
+            beforeAssistantTurnIndex: newUserStart - 1,
+            beforeAssistantPrefixHash: prefixHashes[newUserStart - 1],
+            assistantText: (prevAssistant.assistantText ?? prevAssistant.text).trim(),
+            deltaPrompt,
+          };
+        }
+      }
+    }
+  }
+
+  return {
+    configHash,
+    turnCount: turns.length,
+    fullHash: prefixHashes[turns.length],
+    toolResume,
+    followUpResume,
+  };
 }
 
 /**
@@ -438,11 +703,16 @@ export function parseCommandCodeAcpRequest(
   const declared = extractDeclaredTools(record);
   const { tools, directive, requiredToolNames } = resolveToolChoice(record, declared);
   const { systemParts, turns } = normalizeMessagesFromBody(record, wireFormat);
-  const prompt = buildPromptBlocks({
+  const { prompt, instructions } = buildPromptBlocks({
     systemParts,
     turns,
     tools,
     directive,
+  });
+  const continuation = buildContinuation({
+    instructions,
+    tools,
+    turns,
   });
 
   return {
@@ -452,5 +722,6 @@ export function parseCommandCodeAcpRequest(
     tools,
     requiredToolNames,
     effort: mapCommandCodeAcpEffort(record),
+    continuation,
   };
 }

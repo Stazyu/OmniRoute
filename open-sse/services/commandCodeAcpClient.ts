@@ -1,14 +1,16 @@
 /**
  * Stdio ACP client and worker pool for the official Command Code CLI (`cmdc acp`).
  *
- * Manages warm `cmdc acp` child processes in isolated throwaway workspaces and runs
- * each completion in a fresh ACP session (`session/new` -> `session/set_model` ->
- * `session/set_config_option` -> `session/prompt` -> `session/close`).
+ * Manages warm `cmdc acp` child processes in an isolated shared workspace and
+ * multiplexes sticky ACP sessions per account (`authKey`) so multi-turn chats
+ * and coding-agent tool loops reuse the same `sessionId` / `threadId`, preserving
+ * upstream prompt KV-cache hits (~95-99%) across turns.
  *
  * Security invariants:
  *   - Spawns `cmdc` with `shell: false` (no shell interpolation).
  *   - Declares `fs: { readTextFile: false, writeTextFile: false }` and `terminal: false`.
- *   - Runs in an empty per-worker temporary `cwd` outside any repository.
+ *   - Runs in an empty deterministic workspace outside any repository with
+ *     `.commandcode/settings.json` denying all built-in host shell/file/web tools.
  *   - Uses `plan` mode when the request has no client tools (blocks shell & edits).
  *   - When client tools are declared, exposes them via an ephemeral loopback HTTP MCP
  *     bridge (`client_tools`), permits ONLY `mcp__client_tools__*` in
@@ -28,19 +30,49 @@ import {
   type CapturedCommandCodeToolCall,
   type CommandCodeBridgeTool,
   type CommandCodeMcpBridgeHandle,
+  type CommandCodeMcpToolResult,
 } from "./commandCodeAcpMcpBridge.ts";
+import {
+  COMMAND_CODE_ACP_SPAWN_ARGS,
+  COMMAND_CODE_BUILTIN_TOOL_DENY_RULES,
+  CommandCodeAcpError,
+  buildLockedDownCmdcSettings,
+  claimQueuedToolCall,
+  classifyCommandCodeAcpError,
+  ensureStableWorkspaceDir,
+  matchesIdleFollowUpSession,
+  matchesPausedToolSession,
+  normalizeMultiStepAcpUsage,
+  readAcpUsage,
+  writeCmdcSettingsFile,
+  type CommandCodeAcpContinuation,
+  type CommandCodeAcpEffort,
+  type CommandCodeAcpPromptBlock,
+  type CommandCodeAcpSessionIdentity,
+  type CommandCodeAcpUsage,
+  type QueuedToolCallEntry,
+} from "./commandCodeAcpSession.ts";
 import {
   resolveCommandCodeCliBinary,
   resolveCommandCodeCliVersion,
 } from "./commandCodeTransport.ts";
 
+export {
+  COMMAND_CODE_ACP_SPAWN_ARGS,
+  COMMAND_CODE_BUILTIN_TOOL_DENY_RULES,
+  CommandCodeAcpError,
+  buildLockedDownCmdcSettings,
+  classifyCommandCodeAcpError,
+};
+
+export type {
+  CommandCodeAcpContinuation,
+  CommandCodeAcpEffort,
+  CommandCodeAcpPromptBlock,
+  CommandCodeAcpUsage,
+};
+
 const execFileAsync = promisify(execFile);
-
-export type CommandCodeAcpEffort = "default" | "off" | "low" | "high" | "max";
-
-export type CommandCodeAcpPromptBlock =
-  | { type: "text"; text: string }
-  | { type: "image"; mimeType: string; data: string };
 
 const ACP_PROTOCOL_VERSION = 1;
 const ACP_LINE_LIMIT = 64 * 1024 * 1024;
@@ -50,96 +82,11 @@ const DEFAULT_TURN_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60 * 1000;
 const DEFAULT_CLOSE_TIMEOUT_MS = 5_000;
 const DEFAULT_MAX_POOL_SIZE = 4;
-
-/**
- * Built-in `cmdc` tools denied in `.commandcode/settings.json` so proxied
- * requests never execute shell or file tools inside the OmniRoute host/container
- * instead of invoking the caller's bridged `mcp__client_tools__*` functions.
- */
-export const COMMAND_CODE_BUILTIN_TOOL_DENY_RULES = [
-  "Bash",
-  "Bash(*)",
-  "Shell",
-  "Shell(*)",
-  "Read",
-  "Read(*)",
-  "Edit",
-  "Edit(*)",
-  "Write",
-  "Write(*)",
-  "Glob",
-  "Glob(*)",
-  "Grep",
-  "Grep(*)",
-  "WebFetch",
-  "WebFetch(*)",
-  "WebSearch",
-  "WebSearch(*)",
-  "NotebookEdit",
-  "Agent",
-  "Task",
-] as const;
-
-/**
- * Fixed argv passed when spawning `cmdc acp`:
- *   - `--no-plugins --safe-mode --no-auto-update`: avoid unrelated plugin/update side effects.
- *   - `--config on-demand-tool-descriptions=false`: keep bridged `mcp__client_tools__*`
- *     schemas immediately visible to the model instead of deferred behind tool search.
- *   - `--config taste-learning=false`: keep proxied API completions stateless.
- */
-export const COMMAND_CODE_ACP_SPAWN_ARGS = [
-  "--no-plugins",
-  "--safe-mode",
-  "--no-auto-update",
-  "--config",
-  "on-demand-tool-descriptions=false",
-  "--config",
-  "taste-learning=false",
-  "acp",
-] as const;
-
-export function buildLockedDownCmdcSettings(): Record<string, unknown> {
-  return {
-    permissions: {
-      defaultMode: "default",
-      deny: [...COMMAND_CODE_BUILTIN_TOOL_DENY_RULES],
-    },
-    "on-demand-tool-descriptions": false,
-    "taste-learning": false,
-  };
-}
-
-async function writeCmdcSettingsFile(baseDir: string): Promise<void> {
-  const settingsDir = path.join(baseDir, ".commandcode");
-  await fs.promises.mkdir(settingsDir, { recursive: true });
-  await fs.promises.writeFile(
-    path.join(settingsDir, "settings.json"),
-    `${JSON.stringify(buildLockedDownCmdcSettings(), null, 2)}\n`,
-    { encoding: "utf8", mode: 0o600 }
-  );
-}
-
-/**
- * Deterministic empty workspace directory outside any project repo so `cmdc`'s
- * base system prompt keeps a stable `cwd` path across workers (preserving prompt
- * cache hits) while enforcing `.commandcode/settings.json` built-in tool deny rules.
- */
-async function ensureStableWorkspaceDir(): Promise<string> {
-  const workspace = path.join(os.tmpdir(), "omniroute-cmdc-acp-workspace");
-  await fs.promises.mkdir(workspace, { recursive: true });
-  await writeCmdcSettingsFile(workspace);
-  return workspace;
-}
+const MAX_SESSIONS_PER_WORKER = 8;
+const DEFAULT_MCP_TOOL_TIMEOUT_MS = 10 * 60 * 1000;
+const DEFAULT_MAX_MCP_OUTPUT_TOKENS = 200_000;
 
 type JsonRecord = Record<string, unknown>;
-
-export interface CommandCodeAcpUsage {
-  inputTokens?: number;
-  outputTokens?: number;
-  cachedReadTokens?: number;
-  cachedWriteTokens?: number;
-  totalTokens?: number;
-}
 
 export interface CommandCodeAcpTurnInput {
   model: string;
@@ -147,6 +94,7 @@ export interface CommandCodeAcpTurnInput {
   tools: CommandCodeBridgeTool[];
   apiKey?: string;
   effort?: CommandCodeAcpEffort;
+  continuation?: CommandCodeAcpContinuation;
   signal?: AbortSignal;
   timeoutMs?: number;
   onThought?: (text: string) => void;
@@ -166,18 +114,6 @@ export interface CommandCodeAcpHealthResult {
   error: string | null;
   version?: string | null;
   modelCount?: number;
-}
-
-export class CommandCodeAcpError extends Error {
-  readonly status: number;
-  readonly code: string;
-
-  constructor(message: string, status: number, code: string) {
-    super(message);
-    this.name = "CommandCodeAcpError";
-    this.status = status;
-    this.code = code;
-  }
 }
 
 export type CommandCodeAcpSpawnChild = Pick<
@@ -363,74 +299,6 @@ function forceKillTree(pid: number | undefined): void {
   }
 }
 
-export function classifyCommandCodeAcpError(error: unknown): CommandCodeAcpError {
-  if (error instanceof CommandCodeAcpError) return error;
-  const errObj = isRecord(error) ? error : {};
-  const errCode = typeof errObj.code === "string" ? errObj.code : "";
-  const message =
-    error instanceof Error
-      ? error.message
-      : typeof errObj.message === "string"
-        ? errObj.message
-        : String(error || "Command Code ACP request failed");
-
-  if (errCode === "ENOENT" || /\bENOENT\b|not found|not recognized/i.test(message)) {
-    return new CommandCodeAcpError(
-      "Command Code CLI (cmdc) was not found. Install it and run `cmdc login`, or set transport to http.",
-      503,
-      "cli_not_found"
-    );
-  }
-  if (
-    /not authenticated|unauthenticated|unauthorized|not logged in|login required|sign in|401/i.test(
-      message
-    )
-  ) {
-    return new CommandCodeAcpError(
-      "Command Code CLI is not authenticated. Run `cmdc login` on this host.",
-      401,
-      "cli_auth_required"
-    );
-  }
-  if (/rate limit|quota|too many requests|429/i.test(message)) {
-    return new CommandCodeAcpError(message, 429, "rate_limit_exceeded");
-  }
-  if (/unknown model|invalid model|model.*not found|unsupported model/i.test(message)) {
-    return new CommandCodeAcpError(message, 400, "model_not_found");
-  }
-  if (/timed out|timeout/i.test(message)) {
-    return new CommandCodeAcpError(message, 504, "acp_timeout");
-  }
-  if (/aborted|cancelled by client/i.test(message)) {
-    return new CommandCodeAcpError("Client cancelled the request.", 499, "request_cancelled");
-  }
-  return new CommandCodeAcpError(message, 502, "acp_error");
-}
-
-function readUsage(result: JsonRecord | null): CommandCodeAcpUsage | undefined {
-  const usageSource = isRecord(result?.usage)
-    ? result.usage
-    : isRecord(result?._meta) && isRecord(result._meta.usage)
-      ? result._meta.usage
-      : null;
-  if (!usageSource) return undefined;
-
-  const usage: CommandCodeAcpUsage = {};
-  for (const key of [
-    "inputTokens",
-    "outputTokens",
-    "cachedReadTokens",
-    "cachedWriteTokens",
-    "totalTokens",
-  ] as const) {
-    const val = usageSource[key];
-    if (typeof val === "number" && Number.isFinite(val)) {
-      usage[key] = val;
-    }
-  }
-  return Object.keys(usage).length > 0 ? usage : undefined;
-}
-
 interface PendingRpc {
   method: string;
   resolve: (result: JsonRecord | null) => void;
@@ -438,14 +306,33 @@ interface PendingRpc {
   timer: ReturnType<typeof setTimeout> | null;
 }
 
-interface ActiveTurnState {
+interface ActiveStepState {
+  text: string;
+  reasoning: string;
+  queuedToolCalls: QueuedToolCallEntry[];
+  continuation: CommandCodeAcpContinuation;
+  onThought?: (text: string) => void;
+  onText?: (text: string) => void;
+  resolve: (result: CommandCodeAcpTurnResult) => void;
+  reject: (error: Error) => void;
+  timer: ReturnType<typeof setTimeout> | null;
+  settled: boolean;
+}
+
+interface AcpManagedSession extends CommandCodeAcpSessionIdentity {
   sessionId: string;
   allowMcpTools: boolean;
   allowedToolNames: Set<string>;
-  text: string;
-  reasoning: string;
-  onThought?: (text: string) => void;
-  onText?: (text: string) => void;
+  bridge: CommandCodeMcpBridgeHandle | null;
+  state: "busy" | "awaiting_tools" | "idle" | "closed";
+  lastUsedAt: number;
+  idleTimer: ReturnType<typeof setTimeout> | null;
+  activeStep: ActiveStepState | null;
+  /** Unclaimed queued calls from the currently paused batch (for sequential MCP execution). */
+  pendingBatchQueue: QueuedToolCallEntry[];
+  stepsInCurrentPrompt: number;
+  lastContextUsed: number | undefined;
+  promptInFlight: boolean;
 }
 
 class CommandCodeAcpWorker {
@@ -459,13 +346,14 @@ class CommandCodeAcpWorker {
   private dead = false;
   private deadError: Error | null = null;
   private disposed = false;
-  private busy = false;
+  private activeProbes = 0;
   private idleTimer: ReturnType<typeof setTimeout> | null = null;
-  private activeTurn: ActiveTurnState | null = null;
+  private readonly sessions = new Map<string, AcpManagedSession>();
   private readonly pending = new Map<number, PendingRpc>();
   private readonly onDispose: (worker: CommandCodeAcpWorker) => void;
   readonly authKey: string;
   private readonly apiKey: string | undefined;
+  lastActivityAt = Date.now();
   version: string | null = null;
 
   constructor(
@@ -478,31 +366,52 @@ class CommandCodeAcpWorker {
     this.onDispose = onDispose;
   }
 
-  get isAvailable(): boolean {
-    return !this.busy && !this.dead && !this.disposed;
-  }
-
   get isDead(): boolean {
     return this.dead || this.disposed;
   }
 
-  reserve(): void {
-    this.busy = true;
+  get isIdle(): boolean {
+    return !this.isDead && this.sessions.size === 0 && this.activeProbes === 0;
+  }
+
+  get hasBusyWork(): boolean {
+    if (this.activeProbes > 0) return true;
+    for (const session of this.sessions.values()) {
+      if (session.state === "busy") return true;
+    }
+    return false;
+  }
+
+  private clearWorkerIdleTimer(): void {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
       this.idleTimer = null;
     }
   }
 
-  release(): void {
-    this.busy = false;
-    this.activeTurn = null;
+  private refreshWorkerIdleTimer(): void {
+    this.clearWorkerIdleTimer();
     if (this.dead || this.disposed) return;
+    if (this.sessions.size > 0 || this.activeProbes > 0) return;
     const idleMs = configuredMs("COMMAND_CODE_ACP_IDLE_MS", DEFAULT_IDLE_TIMEOUT_MS);
     this.idleTimer = setTimeout(() => {
       void this.dispose();
     }, idleMs);
     this.idleTimer.unref?.();
+  }
+
+  private scheduleSessionIdleTimer(session: AcpManagedSession): void {
+    if (session.idleTimer) {
+      clearTimeout(session.idleTimer);
+      session.idleTimer = null;
+    }
+    if (session.state === "closed" || this.dead || this.disposed) return;
+    const idleMs = configuredMs("COMMAND_CODE_ACP_IDLE_MS", DEFAULT_IDLE_TIMEOUT_MS);
+    session.idleTimer = setTimeout(() => {
+      session.idleTimer = null;
+      void this.closeSession(session.sessionId);
+    }, idleMs);
+    session.idleTimer.unref?.();
   }
 
   async start(
@@ -512,21 +421,23 @@ class CommandCodeAcpWorker {
     this.workspace = workspace;
     const binary = await ensureCommandCodeCliBinary(timeoutMs);
 
-    let spawnEnv: NodeJS.ProcessEnv | undefined;
+    const idleMs = configuredMs("COMMAND_CODE_ACP_IDLE_MS", DEFAULT_IDLE_TIMEOUT_MS);
+    const mcpToolTimeoutMs = Math.max(idleMs + 60_000, DEFAULT_MCP_TOOL_TIMEOUT_MS);
+    const spawnEnv: NodeJS.ProcessEnv = {
+      ...process.env,
+      MCP_TOOL_TIMEOUT: String(mcpToolTimeoutMs),
+      MAX_MCP_OUTPUT_TOKENS: String(DEFAULT_MAX_MCP_OUTPUT_TOKENS),
+    };
+
     if (this.apiKey) {
-      // Keep per-connection Dashboard credentials isolated in child process memory
-      // (never written to disk) and prevent leaking or reading the host ~/.commandcode.
       const isolatedHome = await fs.promises.mkdtemp(
         path.join(os.tmpdir(), "omniroute-cmdc-home-")
       );
       this.isolatedHome = isolatedHome;
       await writeCmdcSettingsFile(isolatedHome);
-      spawnEnv = {
-        ...process.env,
-        HOME: isolatedHome,
-        USERPROFILE: isolatedHome,
-        COMMAND_CODE_API_KEY: this.apiKey,
-      };
+      spawnEnv.HOME = isolatedHome;
+      spawnEnv.USERPROFILE = isolatedHome;
+      spawnEnv.COMMAND_CODE_API_KEY = this.apiKey;
     }
 
     let child: CommandCodeAcpSpawnChild;
@@ -585,6 +496,7 @@ class CommandCodeAcpWorker {
       );
       const agentInfo = isRecord(init?.agentInfo) ? init.agentInfo : {};
       this.version = typeof agentInfo.version === "string" ? agentInfo.version : null;
+      this.refreshWorkerIdleTimer();
     } catch (error) {
       await this.dispose();
       throw classifyCommandCodeAcpError(error);
@@ -689,28 +601,72 @@ class CommandCodeAcpWorker {
     }
 
     if (hasMethod && hasId) {
-      this.handleAgentRequest(msg.id as number | string, msg.method as string, isRecord(msg.params) ? msg.params : {});
+      this.handleAgentRequest(
+        msg.id as number | string,
+        msg.method as string,
+        isRecord(msg.params) ? msg.params : {}
+      );
     }
   }
 
+  private resolveSessionForEvent(sessionId: unknown): AcpManagedSession | null {
+    if (typeof sessionId === "string" && sessionId) {
+      return this.sessions.get(sessionId) ?? null;
+    }
+    if (this.sessions.size === 1) {
+      return this.sessions.values().next().value ?? null;
+    }
+    return null;
+  }
+
   private handleSessionUpdate(params: JsonRecord): void {
-    const turn = this.activeTurn;
-    if (!turn) return;
-    if (typeof params.sessionId === "string" && params.sessionId !== turn.sessionId) return;
+    const session = this.resolveSessionForEvent(params.sessionId);
+    if (!session) return;
     const update = isRecord(params.update) ? params.update : null;
     if (!update) return;
 
     const kind = update.sessionUpdate;
+    if (kind === "usage_update") {
+      if (typeof update.used === "number" && Number.isFinite(update.used) && update.used > 0) {
+        session.lastContextUsed = update.used;
+      }
+      return;
+    }
+
+    const step = session.activeStep;
+    if (!step) return;
+
+    if (kind === "tool_call") {
+      const bareName = extractBridgedToolName(update);
+      const toolCallId = typeof update.toolCallId === "string" ? update.toolCallId.trim() : "";
+      if (
+        bareName &&
+        toolCallId &&
+        session.allowMcpTools &&
+        session.allowedToolNames.has(bareName) &&
+        !step.queuedToolCalls.some((entry) => entry.id === toolCallId)
+      ) {
+        step.queuedToolCalls.push({
+          id: toolCallId,
+          name: bareName,
+          arguments: isRecord(update.rawInput) ? update.rawInput : {},
+          claimed: false,
+        });
+      }
+      return;
+    }
+
     const content = isRecord(update.content) ? update.content : null;
-    const text = content && content.type === "text" && typeof content.text === "string" ? content.text : "";
+    const text =
+      content && content.type === "text" && typeof content.text === "string" ? content.text : "";
     if (!text) return;
 
     if (kind === "agent_thought_chunk") {
-      turn.reasoning += text;
-      turn.onThought?.(text);
+      step.reasoning += text;
+      step.onThought?.(text);
     } else if (kind === "agent_message_chunk") {
-      turn.text += text;
-      turn.onText?.(text);
+      step.text += text;
+      step.onText?.(text);
     }
   }
 
@@ -728,12 +684,12 @@ class CommandCodeAcpWorker {
     const allowOpt = options.find((opt) => opt.kind === "allow_once" || opt.optionId === "allow_once");
     const rejectOpt = options.find((opt) => opt.kind === "reject_once" || opt.optionId === "reject_once");
     const bridgedName = extractBridgedToolName(params.toolCall);
-    const turn = this.activeTurn;
+    const session = this.resolveSessionForEvent(params.sessionId);
 
     const permitted =
-      Boolean(turn?.allowMcpTools) &&
+      Boolean(session?.allowMcpTools) &&
       bridgedName.length > 0 &&
-      Boolean(turn?.allowedToolNames.has(bridgedName));
+      Boolean(session?.allowedToolNames.has(bridgedName));
 
     const outcome =
       permitted && allowOpt && typeof allowOpt.optionId === "string"
@@ -745,58 +701,28 @@ class CommandCodeAcpWorker {
     this.writeJson({ jsonrpc: "2.0", id, result: { outcome } });
   }
 
-  async runTurn(input: CommandCodeAcpTurnInput): Promise<CommandCodeAcpTurnResult> {
-    if (input.signal?.aborted) {
-      throw new CommandCodeAcpError("Client cancelled the request.", 499, "request_cancelled");
+  private async createConfiguredSession(
+    input: CommandCodeAcpTurnInput,
+    bridge: CommandCodeMcpBridgeHandle | null,
+    setupTimeoutMs: number
+  ): Promise<string> {
+    const mcpServers = bridge
+      ? [{ type: "http", name: bridge.serverName, url: bridge.url, headers: [] }]
+      : [];
+    const created = await this.request(
+      "session/new",
+      { cwd: this.workspace || os.tmpdir(), mcpServers },
+      setupTimeoutMs
+    );
+    const sessionId =
+      isRecord(created) && typeof created.sessionId === "string" ? created.sessionId : null;
+    if (!sessionId) {
+      throw new CommandCodeAcpError("cmdc session/new returned no sessionId", 502, "acp_protocol");
     }
 
-    const setupTimeoutMs = configuredMs("COMMAND_CODE_ACP_START_TIMEOUT_MS", DEFAULT_START_TIMEOUT_MS);
-    const turnTimeoutMs =
-      input.timeoutMs ?? configuredMs("COMMAND_CODE_ACP_TURN_TIMEOUT_MS", DEFAULT_TURN_TIMEOUT_MS);
-
-    let bridge: CommandCodeMcpBridgeHandle | null = null;
-    let sessionId: string | null = null;
-    let cancelledForHandoff = false;
-
-    const triggerCancel = () => {
-      if (sessionId) {
-        this.notify("session/cancel", { sessionId });
-      }
-    };
-
-    const onAbort = () => {
-      triggerCancel();
-    };
-    input.signal?.addEventListener("abort", onAbort, { once: true });
-
     try {
-      if (input.tools.length > 0) {
-        bridge = await startCommandCodeMcpBridge({
-          tools: input.tools,
-          onToolCallsReady: () => {
-            cancelledForHandoff = true;
-            triggerCancel();
-          },
-        });
-      }
-
-      const mcpServers = bridge
-        ? [{ type: "http", name: bridge.serverName, url: bridge.url, headers: [] }]
-        : [];
-
-      const session = await this.request(
-        "session/new",
-        { cwd: this.workspace || os.tmpdir(), mcpServers },
-        setupTimeoutMs
-      );
-      sessionId = isRecord(session) && typeof session.sessionId === "string" ? session.sessionId : null;
-      if (!sessionId) {
-        throw new CommandCodeAcpError("cmdc session/new returned no sessionId", 502, "acp_protocol");
-      }
-
-      // Lock down built-in shell & file tools when the caller declared no tools.
       if (input.tools.length === 0) {
-        const modes = isRecord(session?.modes) ? session.modes : null;
+        const modes = isRecord(created?.modes) ? created.modes : null;
         const availableModes = Array.isArray(modes?.availableModes)
           ? modes.availableModes.filter(isRecord)
           : [];
@@ -805,18 +731,16 @@ class CommandCodeAcpWorker {
         }
       }
 
-      // Select requested wire model when it differs from the session default.
-      const modelsInfo = isRecord(session?.models) ? session.models : null;
+      const modelsInfo = isRecord(created?.models) ? created.models : null;
       const currentModelId =
         typeof modelsInfo?.currentModelId === "string" ? modelsInfo.currentModelId : "";
       if (input.model && input.model !== currentModelId) {
         await this.request("session/set_model", { sessionId, modelId: input.model }, setupTimeoutMs);
       }
 
-      // Apply reasoning effort if requested and advertised by `cmdc`.
       if (input.effort) {
-        const configOptions = Array.isArray(session?.configOptions)
-          ? session.configOptions.filter(isRecord)
+        const configOptions = Array.isArray(created?.configOptions)
+          ? created.configOptions.filter(isRecord)
           : [];
         const effortConfig = configOptions.find((opt) => opt.id === "effort");
         const effortValues = Array.isArray(effortConfig?.options)
@@ -833,23 +757,495 @@ class CommandCodeAcpWorker {
         }
       }
 
-      const turnState: ActiveTurnState = {
+      return sessionId;
+    } catch (error) {
+      if (!this.dead) {
+        await this.request("session/close", { sessionId }, DEFAULT_CLOSE_TIMEOUT_MS).catch(() => {
+          void this.dispose();
+        });
+      }
+      throw error;
+    }
+  }
+
+  private findMatchingPausedSession(input: CommandCodeAcpTurnInput): AcpManagedSession | null {
+    for (const session of this.sessions.values()) {
+      if (
+        session.state === "awaiting_tools" &&
+        matchesPausedToolSession(session, {
+          model: input.model,
+          effort: input.effort,
+          continuation: input.continuation,
+        })
+      ) {
+        return session;
+      }
+    }
+    return null;
+  }
+
+  private findMatchingIdleSession(input: CommandCodeAcpTurnInput): AcpManagedSession | null {
+    for (const session of this.sessions.values()) {
+      if (
+        session.state === "idle" &&
+        matchesIdleFollowUpSession(session, {
+          model: input.model,
+          effort: input.effort,
+          continuation: input.continuation,
+        })
+      ) {
+        return session;
+      }
+    }
+    return null;
+  }
+
+  private async evictSessionIfFull(): Promise<void> {
+    if (this.sessions.size < MAX_SESSIONS_PER_WORKER) return;
+    let candidate: AcpManagedSession | null = null;
+    for (const targetState of ["idle", "awaiting_tools"] as const) {
+      for (const session of this.sessions.values()) {
+        if (session.state === targetState && (!candidate || session.lastUsedAt < candidate.lastUsedAt)) {
+          candidate = session;
+        }
+      }
+      if (candidate) break;
+    }
+    if (candidate) {
+      await this.closeSession(candidate.sessionId);
+    }
+  }
+
+  private detachStep(session: AcpManagedSession, step: ActiveStepState): boolean {
+    if (step.settled) return false;
+    step.settled = true;
+    if (step.timer) {
+      clearTimeout(step.timer);
+      step.timer = null;
+    }
+    if (session.activeStep === step) {
+      session.activeStep = null;
+    }
+    return true;
+  }
+
+  private resolveStep(
+    session: AcpManagedSession,
+    step: ActiveStepState,
+    result: CommandCodeAcpTurnResult
+  ): void {
+    if (this.detachStep(session, step)) {
+      step.resolve(result);
+    }
+  }
+
+  private rejectStep(session: AcpManagedSession, step: ActiveStepState, error: Error): void {
+    if (this.detachStep(session, step)) {
+      step.reject(error);
+    }
+  }
+
+  private createStep(
+    session: AcpManagedSession,
+    input: CommandCodeAcpTurnInput,
+    continuation: CommandCodeAcpContinuation,
+    turnTimeoutMs: number
+  ): { step: ActiveStepState; promise: Promise<CommandCodeAcpTurnResult>; cleanup: () => void } {
+    let resolveStep!: (result: CommandCodeAcpTurnResult) => void;
+    let rejectStep!: (error: Error) => void;
+    const promise = new Promise<CommandCodeAcpTurnResult>((resolve, reject) => {
+      resolveStep = resolve;
+      rejectStep = reject;
+    });
+
+    const step: ActiveStepState = {
+      text: "",
+      reasoning: "",
+      queuedToolCalls: [],
+      continuation,
+      onThought: input.onThought,
+      onText: input.onText,
+      resolve: resolveStep,
+      reject: rejectStep,
+      timer: null,
+      settled: false,
+    };
+
+    if (turnTimeoutMs > 0) {
+      step.timer = setTimeout(() => {
+        this.rejectStep(
+          session,
+          step,
+          new CommandCodeAcpError(
+            `cmdc ACP session/prompt timed out after ${turnTimeoutMs}ms`,
+            504,
+            "acp_timeout"
+          )
+        );
+        void this.closeSession(session.sessionId);
+      }, turnTimeoutMs);
+      step.timer.unref?.();
+    }
+
+    const onAbort = () => {
+      this.rejectStep(
+        session,
+        step,
+        new CommandCodeAcpError("Client cancelled the request.", 499, "request_cancelled")
+      );
+      void this.closeSession(session.sessionId);
+    };
+    input.signal?.addEventListener("abort", onAbort, { once: true });
+
+    session.activeStep = step;
+    session.state = "busy";
+    session.lastUsedAt = Date.now();
+    this.lastActivityAt = Date.now();
+
+    return {
+      step,
+      promise,
+      cleanup: () => {
+        input.signal?.removeEventListener("abort", onAbort);
+      },
+    };
+  }
+
+  private attachPromptLifecycle(
+    session: AcpManagedSession,
+    promptPromise: Promise<JsonRecord | null>
+  ): void {
+    session.promptInFlight = true;
+    promptPromise
+      .then((promptResult) => {
+        session.promptInFlight = false;
+        if (session.state === "closed") return;
+
+        const step = session.activeStep;
+        if (!step) {
+          void this.closeSession(session.sessionId);
+          return;
+        }
+
+        const rawStopReason =
+          isRecord(promptResult) && typeof promptResult.stopReason === "string"
+            ? promptResult.stopReason
+            : "end_turn";
+        if (rawStopReason === "cancelled") {
+          this.rejectStep(
+            session,
+            step,
+            new CommandCodeAcpError("Command Code ACP turn was cancelled.", 502, "acp_cancelled")
+          );
+          void this.closeSession(session.sessionId);
+          return;
+        }
+
+        const usage = normalizeMultiStepAcpUsage(
+          readAcpUsage(promptResult),
+          session.stepsInCurrentPrompt + 1,
+          session.lastContextUsed
+        );
+
+        session.committedInputTurnCount = step.continuation.turnCount;
+        session.lastInputHash = step.continuation.fullHash;
+        session.lastAssistantText = step.text;
+        session.lastAssistantReasoning = step.reasoning;
+        session.expectedToolCallIds = [];
+        session.pendingBatchQueue = [];
+        session.stepsInCurrentPrompt = 0;
+        session.lastContextUsed = undefined;
+        session.state = "idle";
+        session.lastUsedAt = Date.now();
+        this.lastActivityAt = Date.now();
+        this.scheduleSessionIdleTimer(session);
+
+        this.resolveStep(session, step, {
+          text: step.text,
+          reasoning: step.reasoning,
+          toolCalls: [],
+          stopReason: rawStopReason,
+          usage,
+        });
+      })
+      .catch((error) => {
+        session.promptInFlight = false;
+        const step = session.activeStep;
+        if (step) {
+          this.rejectStep(session, step, classifyCommandCodeAcpError(error));
+        }
+        void this.closeSession(session.sessionId);
+      });
+  }
+
+  private handlePausedBridgeToolCalls(
+    session: AcpManagedSession,
+    arrivedCalls: CapturedCommandCodeToolCall[]
+  ): void {
+    const step = session.activeStep;
+    if (!step || step.settled || session.state === "closed") return;
+
+    const batch: CapturedCommandCodeToolCall[] = [];
+    const seenIds = new Set<string>();
+    for (const queued of step.queuedToolCalls) {
+      seenIds.add(queued.id);
+      batch.push({ id: queued.id, name: queued.name, arguments: { ...queued.arguments } });
+    }
+    for (const arrived of arrivedCalls) {
+      if (!seenIds.has(arrived.id)) {
+        seenIds.add(arrived.id);
+        batch.push({ id: arrived.id, name: arrived.name, arguments: { ...arrived.arguments } });
+      }
+    }
+
+    session.pendingBatchQueue = step.queuedToolCalls.filter((entry) => !entry.claimed);
+    session.expectedToolCallIds = batch.map((call) => call.id);
+    session.committedInputTurnCount = step.continuation.turnCount;
+    session.lastInputHash = step.continuation.fullHash;
+    session.stepsInCurrentPrompt += 1;
+    session.state = "awaiting_tools";
+    session.lastUsedAt = Date.now();
+    this.lastActivityAt = Date.now();
+    this.scheduleSessionIdleTimer(session);
+
+    this.resolveStep(session, step, {
+      text: step.text,
+      reasoning: step.reasoning,
+      toolCalls: batch,
+      stopReason: "tool_calls",
+    });
+  }
+
+  private async openPersistentSession(
+    input: CommandCodeAcpTurnInput,
+    continuation: CommandCodeAcpContinuation,
+    setupTimeoutMs: number
+  ): Promise<AcpManagedSession> {
+    await this.evictSessionIfFull();
+    this.clearWorkerIdleTimer();
+
+    let sessionRef: AcpManagedSession | null = null;
+    let bridge: CommandCodeMcpBridgeHandle | null = null;
+
+    if (input.tools.length > 0) {
+      bridge = await startCommandCodeMcpBridge({
+        tools: input.tools,
+        pauseOnToolCall: true,
+        resolveToolCallId: (name, args) => {
+          if (!sessionRef) return null;
+          const fromPending = claimQueuedToolCall(sessionRef.pendingBatchQueue, name, args);
+          if (fromPending) return fromPending.id;
+          if (sessionRef.activeStep) {
+            const fromActive = claimQueuedToolCall(sessionRef.activeStep.queuedToolCalls, name, args);
+            if (fromActive) return fromActive.id;
+          }
+          return null;
+        },
+        onToolCallsReady: (calls) => {
+          if (sessionRef) {
+            this.handlePausedBridgeToolCalls(sessionRef, calls);
+          }
+        },
+      });
+    }
+
+    try {
+      const sessionId = await this.createConfiguredSession(input, bridge, setupTimeoutMs);
+      const session: AcpManagedSession = {
         sessionId,
+        model: input.model,
+        effort: input.effort,
+        configHash: continuation.configHash,
+        committedInputTurnCount: 0,
+        lastInputHash: "",
+        expectedToolCallIds: [],
+        lastAssistantText: "",
+        lastAssistantReasoning: "",
         allowMcpTools: input.tools.length > 0,
         allowedToolNames: new Set(input.tools.map((tool) => tool.name)),
+        bridge,
+        state: "busy",
+        lastUsedAt: Date.now(),
+        idleTimer: null,
+        activeStep: null,
+        pendingBatchQueue: [],
+        stepsInCurrentPrompt: 0,
+        lastContextUsed: undefined,
+        promptInFlight: false,
+      };
+      sessionRef = session;
+      this.sessions.set(sessionId, session);
+      return session;
+    } catch (error) {
+      if (bridge) {
+        await bridge.close().catch(() => undefined);
+      }
+      this.refreshWorkerIdleTimer();
+      throw classifyCommandCodeAcpError(error);
+    }
+  }
+
+  async runPersistentTurn(
+    input: CommandCodeAcpTurnInput,
+    continuation: CommandCodeAcpContinuation
+  ): Promise<CommandCodeAcpTurnResult> {
+    if (input.signal?.aborted) {
+      throw new CommandCodeAcpError("Client cancelled the request.", 499, "request_cancelled");
+    }
+
+    const setupTimeoutMs = configuredMs("COMMAND_CODE_ACP_START_TIMEOUT_MS", DEFAULT_START_TIMEOUT_MS);
+    const turnTimeoutMs =
+      input.timeoutMs ?? configuredMs("COMMAND_CODE_ACP_TURN_TIMEOUT_MS", DEFAULT_TURN_TIMEOUT_MS);
+
+    // 1. Resume paused tool-call session if caller supplies matching tool results.
+    const paused = this.findMatchingPausedSession(input);
+    if (paused && continuation.toolResume && paused.bridge) {
+      if (paused.idleTimer) {
+        clearTimeout(paused.idleTimer);
+        paused.idleTimer = null;
+      }
+      const { promise, cleanup } = this.createStep(paused, input, continuation, turnTimeoutMs);
+      const resultsMap = new Map<string, CommandCodeMcpToolResult>();
+      for (const entry of continuation.toolResume.results) {
+        resultsMap.set(entry.toolCallId, {
+          text: entry.text,
+          images: entry.images,
+          isError: entry.isError,
+        });
+      }
+      paused.bridge.supplyToolResults(resultsMap);
+      try {
+        return await promise;
+      } finally {
+        cleanup();
+      }
+    }
+
+    // 2. Reuse idle session on a follow-up user turn (delta prompt only).
+    const idleSession = this.findMatchingIdleSession(input);
+    if (idleSession && continuation.followUpResume) {
+      if (idleSession.idleTimer) {
+        clearTimeout(idleSession.idleTimer);
+        idleSession.idleTimer = null;
+      }
+      idleSession.bridge?.clearSuppliedResults();
+      idleSession.pendingBatchQueue = [];
+      idleSession.stepsInCurrentPrompt = 0;
+      idleSession.lastContextUsed = undefined;
+
+      const { promise, cleanup } = this.createStep(idleSession, input, continuation, turnTimeoutMs);
+      const promptPromise = this.request(
+        "session/prompt",
+        { sessionId: idleSession.sessionId, prompt: continuation.followUpResume.deltaPrompt },
+        0
+      );
+      this.attachPromptLifecycle(idleSession, promptPromise);
+      try {
+        return await promise;
+      } finally {
+        cleanup();
+      }
+    }
+
+    // 3. Cold start: open a fresh sticky ACP session with the full rendered prompt.
+    const session = await this.openPersistentSession(input, continuation, setupTimeoutMs);
+    const { promise, cleanup } = this.createStep(session, input, continuation, turnTimeoutMs);
+    const promptPromise = this.request(
+      "session/prompt",
+      { sessionId: session.sessionId, prompt: input.prompt },
+      0
+    );
+    this.attachPromptLifecycle(session, promptPromise);
+    try {
+      return await promise;
+    } finally {
+      cleanup();
+    }
+  }
+
+  /**
+   * Backwards-compatible stateless single-turn execution used when no
+   * `continuation` metadata is supplied (e.g. direct low-level callers/tests).
+   */
+  async runStatelessTurn(input: CommandCodeAcpTurnInput): Promise<CommandCodeAcpTurnResult> {
+    if (input.signal?.aborted) {
+      throw new CommandCodeAcpError("Client cancelled the request.", 499, "request_cancelled");
+    }
+
+    const setupTimeoutMs = configuredMs("COMMAND_CODE_ACP_START_TIMEOUT_MS", DEFAULT_START_TIMEOUT_MS);
+    const turnTimeoutMs =
+      input.timeoutMs ?? configuredMs("COMMAND_CODE_ACP_TURN_TIMEOUT_MS", DEFAULT_TURN_TIMEOUT_MS);
+
+    let bridge: CommandCodeMcpBridgeHandle | null = null;
+    let sessionId: string | null = null;
+    let cancelledForHandoff = false;
+
+    const triggerCancel = () => {
+      if (sessionId) this.notify("session/cancel", { sessionId });
+    };
+    const onAbort = () => triggerCancel();
+    input.signal?.addEventListener("abort", onAbort, { once: true });
+    this.clearWorkerIdleTimer();
+
+    try {
+      if (input.tools.length > 0) {
+        bridge = await startCommandCodeMcpBridge({
+          tools: input.tools,
+          pauseOnToolCall: false,
+          onToolCallsReady: () => {
+            cancelledForHandoff = true;
+            triggerCancel();
+          },
+        });
+      }
+
+      sessionId = await this.createConfiguredSession(input, bridge, setupTimeoutMs);
+      const step: ActiveStepState = {
         text: "",
         reasoning: "",
+        queuedToolCalls: [],
+        continuation: {
+          configHash: "",
+          turnCount: 0,
+          fullHash: "",
+          toolResume: null,
+          followUpResume: null,
+        },
         onThought: input.onThought,
         onText: input.onText,
+        resolve: () => undefined,
+        reject: () => undefined,
+        timer: null,
+        settled: false,
       };
-      this.activeTurn = turnState;
+      this.sessions.set(sessionId, {
+        sessionId,
+        model: input.model,
+        effort: input.effort,
+        configHash: "",
+        committedInputTurnCount: 0,
+        lastInputHash: "",
+        expectedToolCallIds: [],
+        lastAssistantText: "",
+        lastAssistantReasoning: "",
+        allowMcpTools: input.tools.length > 0,
+        allowedToolNames: new Set(input.tools.map((tool) => tool.name)),
+        bridge,
+        state: "busy",
+        lastUsedAt: Date.now(),
+        idleTimer: null,
+        activeStep: step,
+        pendingBatchQueue: [],
+        stepsInCurrentPrompt: 0,
+        lastContextUsed: undefined,
+        promptInFlight: true,
+      });
 
       const promptResult = await this.request(
         "session/prompt",
         { sessionId, prompt: input.prompt },
         turnTimeoutMs
       );
-
       if (input.signal?.aborted) {
         throw new CommandCodeAcpError("Client cancelled the request.", 499, "request_cancelled");
       }
@@ -859,37 +1255,65 @@ class CommandCodeAcpWorker {
         isRecord(promptResult) && typeof promptResult.stopReason === "string"
           ? promptResult.stopReason
           : "end_turn";
-
       if (rawStopReason === "cancelled" && !cancelledForHandoff && toolCalls.length === 0) {
         throw new CommandCodeAcpError("Command Code ACP turn was cancelled.", 502, "acp_cancelled");
       }
 
       return {
-        text: turnState.text,
-        reasoning: turnState.reasoning,
+        text: step.text,
+        reasoning: step.reasoning,
         toolCalls,
         stopReason: toolCalls.length > 0 ? "tool_calls" : rawStopReason,
-        usage: readUsage(promptResult),
+        usage: readAcpUsage(promptResult),
       };
     } catch (error) {
       throw classifyCommandCodeAcpError(error);
     } finally {
       input.signal?.removeEventListener("abort", onAbort);
-      this.activeTurn = null;
-      if (bridge) {
-        await bridge.close().catch(() => undefined);
-      }
+      if (sessionId) this.sessions.delete(sessionId);
+      if (bridge) await bridge.close().catch(() => undefined);
       if (sessionId && !this.dead) {
-        try {
-          await this.request("session/close", { sessionId }, DEFAULT_CLOSE_TIMEOUT_MS);
-        } catch {
+        await this.request("session/close", { sessionId }, DEFAULT_CLOSE_TIMEOUT_MS).catch(() => {
           void this.dispose();
-        }
+        });
       }
+      this.lastActivityAt = Date.now();
+      this.refreshWorkerIdleTimer();
     }
   }
 
+  async closeSession(sessionId: string): Promise<void> {
+    const session = this.sessions.get(sessionId);
+    if (!session) return;
+    this.sessions.delete(sessionId);
+    session.state = "closed";
+    if (session.idleTimer) {
+      clearTimeout(session.idleTimer);
+      session.idleTimer = null;
+    }
+    if (session.activeStep && !session.activeStep.settled) {
+      this.rejectStep(
+        session,
+        session.activeStep,
+        new CommandCodeAcpError("Command Code ACP session closed", 502, "acp_closed")
+      );
+    }
+    if (session.promptInFlight && !this.dead) {
+      this.notify("session/cancel", { sessionId });
+    }
+    if (session.bridge) {
+      await session.bridge.close().catch(() => undefined);
+      session.bridge = null;
+    }
+    if (!this.dead) {
+      await this.request("session/close", { sessionId }, DEFAULT_CLOSE_TIMEOUT_MS).catch(() => undefined);
+    }
+    this.refreshWorkerIdleTimer();
+  }
+
   async probeHealth(timeoutMs: number): Promise<CommandCodeAcpHealthResult> {
+    this.activeProbes += 1;
+    this.clearWorkerIdleTimer();
     let sessionId: string | null = null;
     try {
       const session = await this.request(
@@ -897,27 +1321,25 @@ class CommandCodeAcpWorker {
         { cwd: this.workspace || os.tmpdir(), mcpServers: [] },
         timeoutMs
       );
-      sessionId = isRecord(session) && typeof session.sessionId === "string" ? session.sessionId : null;
+      sessionId =
+        isRecord(session) && typeof session.sessionId === "string" ? session.sessionId : null;
       const modelsInfo = isRecord(session?.models) ? session.models : null;
       const available = Array.isArray(modelsInfo?.availableModels) ? modelsInfo.availableModels : [];
       if (!sessionId) {
         return { valid: false, error: "Command Code CLI did not open an ACP session." };
       }
-      return {
-        valid: true,
-        error: null,
-        version: this.version,
-        modelCount: available.length,
-      };
+      return { valid: true, error: null, version: this.version, modelCount: available.length };
     } catch (error) {
-      const classified = classifyCommandCodeAcpError(error);
-      return { valid: false, error: classified.message };
+      return { valid: false, error: classifyCommandCodeAcpError(error).message };
     } finally {
       if (sessionId && !this.dead) {
         await this.request("session/close", { sessionId }, DEFAULT_CLOSE_TIMEOUT_MS).catch(() => {
           void this.dispose();
         });
       }
+      this.activeProbes = Math.max(0, this.activeProbes - 1);
+      this.lastActivityAt = Date.now();
+      this.refreshWorkerIdleTimer();
     }
   }
 
@@ -925,6 +1347,22 @@ class CommandCodeAcpWorker {
     if (this.dead) return;
     this.dead = true;
     this.deadError = error;
+    this.clearWorkerIdleTimer();
+    for (const session of this.sessions.values()) {
+      session.state = "closed";
+      if (session.idleTimer) {
+        clearTimeout(session.idleTimer);
+        session.idleTimer = null;
+      }
+      if (session.activeStep && !session.activeStep.settled) {
+        this.rejectStep(session, session.activeStep, error);
+      }
+      if (session.bridge) {
+        void session.bridge.close().catch(() => undefined);
+        session.bridge = null;
+      }
+    }
+    this.sessions.clear();
     for (const entry of this.pending.values()) {
       if (entry.timer) clearTimeout(entry.timer);
       entry.reject(error);
@@ -935,12 +1373,20 @@ class CommandCodeAcpWorker {
   async dispose(): Promise<void> {
     if (this.disposed) return;
     this.disposed = true;
-    if (this.idleTimer) {
-      clearTimeout(this.idleTimer);
-      this.idleTimer = null;
+    this.clearWorkerIdleTimer();
+    const bridges: CommandCodeMcpBridgeHandle[] = [];
+    for (const session of this.sessions.values()) {
+      if (session.bridge) {
+        bridges.push(session.bridge);
+        session.bridge = null;
+      }
     }
     this.markDead(new CommandCodeAcpError("Command Code ACP worker disposed", 502, "acp_closed"));
     this.onDispose(this);
+
+    if (bridges.length > 0) {
+      await Promise.all(bridges.map((bridge) => bridge.close().catch(() => undefined)));
+    }
 
     const child = this.child;
     if (child) {
@@ -976,8 +1422,6 @@ class CommandCodeAcpWorker {
   }
 
   private async cleanupWorkspace(): Promise<void> {
-    // Keep the shared stable workspace directory intact for sibling workers;
-    // remove only the per-worker isolated home directory.
     this.workspace = null;
     const homeDir = this.isolatedHome;
     this.isolatedHome = null;
@@ -989,46 +1433,79 @@ class CommandCodeAcpWorker {
 }
 
 const workers = new Set<CommandCodeAcpWorker>();
+const startingWorkers = new Map<string, Promise<CommandCodeAcpWorker>>();
 
 async function acquireWorker(options?: {
   timeoutMs?: number;
   apiKey?: string;
 }): Promise<CommandCodeAcpWorker> {
-  const trimmedKey = typeof options?.apiKey === "string" ? options.apiKey.trim() || undefined : undefined;
+  const trimmedKey =
+    typeof options?.apiKey === "string" ? options.apiKey.trim() || undefined : undefined;
   const authKey = authKeyForApiKey(trimmedKey);
 
   for (const worker of workers) {
-    if (worker.isAvailable && worker.authKey === authKey) {
-      worker.reserve();
+    if (!worker.isDead && worker.authKey === authKey) {
       return worker;
     }
   }
 
+  const inflight = startingWorkers.get(authKey);
+  if (inflight) {
+    const existing = await inflight;
+    if (!existing.isDead) return existing;
+  }
+
   const maxPoolSize = configuredMs("COMMAND_CODE_ACP_MAX_WORKERS", DEFAULT_MAX_POOL_SIZE);
   if (workers.size >= maxPoolSize) {
-    // Evict one idle worker from another account if pool is full.
+    let evictCandidate: CommandCodeAcpWorker | null = null;
     for (const worker of workers) {
-      if (worker.isAvailable) {
-        workers.delete(worker);
-        void worker.dispose();
+      if (worker.isIdle) {
+        evictCandidate = worker;
         break;
       }
     }
+    if (!evictCandidate) {
+      for (const worker of workers) {
+        if (!worker.hasBusyWork) {
+          if (!evictCandidate || worker.lastActivityAt < evictCandidate.lastActivityAt) {
+            evictCandidate = worker;
+          }
+        }
+      }
+    }
+    if (evictCandidate) {
+      workers.delete(evictCandidate);
+      void evictCandidate.dispose();
+    }
   }
 
-  const worker = new CommandCodeAcpWorker(authKey, trimmedKey, (disposed) => {
-    workers.delete(disposed);
-  });
-  worker.reserve();
-  await worker.start(options?.timeoutMs);
-  if (workers.size < maxPoolSize) {
-    workers.add(worker);
+  const startPromise = (async () => {
+    const worker = new CommandCodeAcpWorker(authKey, trimmedKey, (disposed) => {
+      workers.delete(disposed);
+    });
+    await worker.start(options?.timeoutMs);
+    if (!worker.isDead) {
+      workers.add(worker);
+    }
+    return worker;
+  })();
+
+  startingWorkers.set(authKey, startPromise);
+  try {
+    return await startPromise;
+  } finally {
+    if (startingWorkers.get(authKey) === startPromise) {
+      startingWorkers.delete(authKey);
+    }
   }
-  return worker;
 }
 
 /**
  * Execute one completion turn through `cmdc acp`.
+ *
+ * When `input.continuation` is provided, reuses matching sticky ACP sessions
+ * across paused MCP tool handoffs and follow-up user turns to preserve upstream
+ * prompt KV-cache hits. Without `continuation`, runs a stateless single turn.
  */
 export async function runCommandCodeAcpTurn(
   input: CommandCodeAcpTurnInput
@@ -1037,16 +1514,10 @@ export async function runCommandCodeAcpTurn(
     return runnerOverrideForTesting(input);
   }
   const worker = await acquireWorker({ apiKey: input.apiKey });
-  const pooled = workers.has(worker);
-  try {
-    return await worker.runTurn(input);
-  } finally {
-    if (pooled && !worker.isDead) {
-      worker.release();
-    } else {
-      await worker.dispose();
-    }
+  if (input.continuation) {
+    return worker.runPersistentTurn(input, input.continuation);
   }
+  return worker.runStatelessTurn(input);
 }
 
 /**
@@ -1065,25 +1536,17 @@ export async function probeCommandCodeAcpHealth(options?: {
   try {
     worker = await acquireWorker({ timeoutMs, apiKey: options?.apiKey });
   } catch (error) {
-    const classified = classifyCommandCodeAcpError(error);
-    return { valid: false, error: classified.message };
+    return { valid: false, error: classifyCommandCodeAcpError(error).message };
   }
-  const pooled = workers.has(worker);
-  try {
-    return await worker.probeHealth(timeoutMs);
-  } finally {
-    if (pooled && !worker.isDead) {
-      worker.release();
-    } else {
-      await worker.dispose();
-    }
-  }
+  return worker.probeHealth(timeoutMs);
 }
 
 /**
- * Dispose all pooled `cmdc acp` workers (used in test teardown and process shutdown).
+ * Dispose all pooled `cmdc acp` workers and active sticky sessions
+ * (used in test teardown and process shutdown).
  */
 export async function shutdownCommandCodeAcpPool(): Promise<void> {
+  startingWorkers.clear();
   const active = [...workers];
   workers.clear();
   await Promise.all(active.map((worker) => worker.dispose()));
