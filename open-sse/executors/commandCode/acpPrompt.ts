@@ -14,17 +14,17 @@
  *   - `effort` mapped onto `cmdc`'s ACP `effort` config values (`default|off|low|high|max`).
  */
 import { getModelTargetFormat } from "../../config/providerModels.ts";
+import type {
+  CommandCodeAcpEffort,
+  CommandCodeAcpPromptBlock,
+} from "../../services/commandCodeAcpClient.ts";
+import type { CommandCodeBridgeTool } from "../../services/commandCodeAcpMcpBridge.ts";
 import { isResponsesShapedBody } from "./responsesProjection.ts";
 import { normalizeCommandCodeWireModel } from "./vision.ts";
-import type { CommandCodeBridgeTool } from "./acpMcpBridge.ts";
+
+export type { CommandCodeAcpEffort, CommandCodeAcpPromptBlock };
 
 export type CommandCodeAcpWireFormat = "openai" | "claude" | "openai-responses";
-
-export type CommandCodeAcpEffort = "default" | "off" | "low" | "high" | "max";
-
-export type CommandCodeAcpPromptBlock =
-  | { type: "text"; text: string }
-  | { type: "image"; mimeType: string; data: string };
 
 export interface ParsedCommandCodeAcpRequest {
   wireModel: string;

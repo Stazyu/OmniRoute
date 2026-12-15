@@ -295,6 +295,11 @@ export const KNOWN_TRANSITIVE_SPAWN_SINKS: Record<string, string> = {
     "G-09: opt-in `acp` transport for the agy/antigravity provider (spawns the operator's own agy CLI). " +
     "Off unless the connection or the deployment opts in; HTTP is the default and untouched. " +
     "Same freeze rationale as open-sse/services/qoderCliAcp.ts.",
+  "open-sse/services/commandCodeAcpClient.ts":
+    "G-09: opt-in `acp` transport for the command-code provider (spawns the operator's own cmdc CLI). " +
+    "Off unless the connection (`providerSpecificData.transport === \"acp\"`) or deployment " +
+    "(`COMMAND_CODE_CLI_TRANSPORT=acp`) opts in; HTTP is the default and untouched, and validation/health " +
+    "probes enforce `allowLocalSpawn`. Same rationale as open-sse/services/agyCliAcp.ts.",
   "open-sse/services/usage/agyCli.ts":
     "G-09: reads `agy usage` / `agy models` for a connection whose transport is `acp` (fixed argv, no request input; " +
     "the operator's own installed and signed-in CLI). Reached from the quota and catalog paths only for those opt-in " +

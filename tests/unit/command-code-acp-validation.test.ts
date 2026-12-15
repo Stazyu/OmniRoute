@@ -15,7 +15,7 @@ const { testCommandCodeAcpConnection } =
   await import("../../src/app/api/providers/[id]/test/commandCodeAcpHealth.ts");
 const { buildInferenceEnvCredentials } = await import("../../src/lib/providers/envApiKey.ts");
 const { __setCommandCodeAcpHealthProbeForTesting } =
-  await import("../../open-sse/executors/commandCode/acpClient.ts");
+  await import("../../open-sse/services/commandCodeAcpClient.ts");
 const core = await import("../../src/lib/db/core.ts");
 
 const previousTransportEnv = process.env.COMMAND_CODE_CLI_TRANSPORT;

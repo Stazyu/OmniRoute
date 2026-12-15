@@ -1,5 +1,5 @@
 import { getCodeBuddyApiKey } from "@omniroute/open-sse/executors/codebuddy/credentials.ts";
-import { isCommandCodeAcpConnection } from "@omniroute/open-sse/executors/commandCode/transport.ts";
+import { isCommandCodeAcpConnection } from "@omniroute/open-sse/services/commandCodeTransport.ts";
 import { probeCodeBuddyApiKey } from "@omniroute/open-sse/services/usage/codebuddyConfig.ts";
 import { getEmbeddingProvider } from "@omniroute/open-sse/config/embeddingRegistry.ts";
 import { getRegistryEntry } from "@omniroute/open-sse/config/providerRegistry.ts";

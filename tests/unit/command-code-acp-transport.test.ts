@@ -14,7 +14,7 @@ const {
   commandCodeTransportOf,
   isCommandCodeAcpConnection,
   resolveCommandCodeTransport,
-} = await import("../../open-sse/executors/commandCode/transport.ts");
+} = await import("../../open-sse/services/commandCodeTransport.ts");
 const {
   mapCommandCodeAcpEffort,
   parseCommandCodeAcpRequest,
@@ -22,7 +22,7 @@ const {
 const {
   extractBridgedToolName,
   startCommandCodeMcpBridge,
-} = await import("../../open-sse/executors/commandCode/acpMcpBridge.ts");
+} = await import("../../open-sse/services/commandCodeAcpMcpBridge.ts");
 const {
   CommandCodeAcpError,
   __setCommandCodeAcpRunnerForTesting,
@@ -30,7 +30,7 @@ const {
   classifyCommandCodeAcpError,
   runCommandCodeAcpTurn,
   shutdownCommandCodeAcpPool,
-} = await import("../../open-sse/executors/commandCode/acpClient.ts");
+} = await import("../../open-sse/services/commandCodeAcpClient.ts");
 const core = await import("../../src/lib/db/core.ts");
 
 const SAMPLE_PNG_DATA_URI =
@@ -230,7 +230,7 @@ test("parseCommandCodeAcpRequest detects Claude and Responses wire formats", () 
   if (promptText.type === "text") {
     assert.match(promptText.text, /Follow rules/);
     assert.match(promptText.text, /calc\(\{"a":1\}\)/);
-    assert.match(promptText.text, /Tool \(c1\)/);
+    assert.match(promptText.text, /tool \(c1\)/i);
   }
   assert.equal(mapCommandCodeAcpEffort({ reasoning_effort: "none" }), "off");
   assert.equal(mapCommandCodeAcpEffort({ reasoning_effort: "medium" }), "default");

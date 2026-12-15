@@ -6,8 +6,8 @@ import {
   COMMAND_CODE_ZDR_HEADER,
   isCommandCodeZdrEnabled,
 } from "@omniroute/open-sse/executors/commandCode/zdr.ts";
-import { probeCommandCodeAcpHealth } from "@omniroute/open-sse/executors/commandCode/acpClient.ts";
-import { isCommandCodeAcpConnection } from "@omniroute/open-sse/executors/commandCode/transport.ts";
+import { probeCommandCodeAcpHealth } from "@omniroute/open-sse/services/commandCodeAcpClient.ts";
+import { isCommandCodeAcpConnection } from "@omniroute/open-sse/services/commandCodeTransport.ts";
 import {
   detectReasoningControl,
   getReasoningControlEndpointFingerprint,

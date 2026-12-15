@@ -7,8 +7,8 @@
  * unnecessary API key. Instead we run a bounded local ACP handshake probe while
  * respecting the S-01 `allowLocalSpawn` gate for remote callers.
  */
-import { probeCommandCodeAcpHealth } from "@omniroute/open-sse/executors/commandCode/acpClient.ts";
-import { isCommandCodeAcpConnection } from "@omniroute/open-sse/executors/commandCode/transport.ts";
+import { probeCommandCodeAcpHealth } from "@omniroute/open-sse/services/commandCodeAcpClient.ts";
+import { isCommandCodeAcpConnection } from "@omniroute/open-sse/services/commandCodeTransport.ts";
 import { makeDiagnosis } from "./codexAppServerHealth";
 
 const ACP_PROBE_TIMEOUT_MS = 20_000;

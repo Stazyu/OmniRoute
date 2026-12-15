@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { BYTEPLUS_ENDPOINT_MODES } from "@omniroute/open-sse/config/byteplus.ts";
-import { commandCodeTransportOf } from "@omniroute/open-sse/executors/commandCode/transport.ts";
+import { commandCodeTransportOf } from "@omniroute/open-sse/services/commandCodeTransport.ts";
 import { jamaiBaseProjectIdSchema } from "@omniroute/open-sse/config/providers/registry/jamaibase/index.ts";
 import {
   MODEL_SUPPORTED_ENDPOINT_VALUES,

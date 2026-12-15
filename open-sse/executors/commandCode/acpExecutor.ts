@@ -12,10 +12,10 @@ import {
   runCommandCodeAcpTurn,
   type CommandCodeAcpTurnResult,
   type CommandCodeAcpUsage,
-} from "./acpClient.ts";
+} from "../../services/commandCodeAcpClient.ts";
+import type { CapturedCommandCodeToolCall } from "../../services/commandCodeAcpMcpBridge.ts";
 import { parseCommandCodeAcpRequest, type CommandCodeAcpWireFormat } from "./acpPrompt.ts";
-import type { CapturedCommandCodeToolCall } from "./acpMcpBridge.ts";
-export { resolveCommandCodeTransport } from "./transport.ts";
+export { resolveCommandCodeTransport } from "../../services/commandCodeTransport.ts";
 
 const encoder = new TextEncoder();
 

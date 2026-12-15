@@ -25,9 +25,14 @@ import {
   type CapturedCommandCodeToolCall,
   type CommandCodeBridgeTool,
   type CommandCodeMcpBridgeHandle,
-} from "./acpMcpBridge.ts";
-import type { CommandCodeAcpEffort, CommandCodeAcpPromptBlock } from "./acpPrompt.ts";
-import { resolveCommandCodeCliBinary } from "./transport.ts";
+} from "./commandCodeAcpMcpBridge.ts";
+import { resolveCommandCodeCliBinary } from "./commandCodeTransport.ts";
+
+export type CommandCodeAcpEffort = "default" | "off" | "low" | "high" | "max";
+
+export type CommandCodeAcpPromptBlock =
+  | { type: "text"; text: string }
+  | { type: "image"; mimeType: string; data: string };
 
 const ACP_PROTOCOL_VERSION = 1;
 const ACP_LINE_LIMIT = 64 * 1024 * 1024;

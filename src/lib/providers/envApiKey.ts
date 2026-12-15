@@ -12,7 +12,7 @@
  */
 
 import { isTerminalConnectionStatus } from "@/lib/providerAvailability";
-import { resolveCommandCodeTransport } from "@omniroute/open-sse/executors/commandCode/transport.ts";
+import { resolveCommandCodeTransport } from "@omniroute/open-sse/services/commandCodeTransport.ts";
 import { buildGeminiEnvCredentials } from "@/lib/providers/gemini";
 import { buildJinaEnvCredentials } from "@/lib/providers/jina";
 import {
