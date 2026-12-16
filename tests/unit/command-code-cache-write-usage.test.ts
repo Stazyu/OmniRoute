@@ -3,7 +3,7 @@
  * as `{ noCacheTokens, cacheReadTokens, cacheWriteTokens }`, with `inputTokens`
  * cache-INCLUSIVE. Cache reads already surface as `cached_tokens`; cache writes
  * (billed at a premium on Anthropic-backed models) were dropped, so usage and
- * cost lost them. These tests drive the `/alpha/generate` CLI path, which is the
+ * cost lost them. These tests drive the `/v1/generate` CLI path, which is the
  * one that maps Command Code's own usage shape.
  */
 import test from "node:test";
@@ -32,17 +32,17 @@ type Usage = {
   cache_creation_input_tokens?: number;
 };
 
-// Model missing from /provider/v1 (404), so the executor falls back to /alpha/generate.
-function cliFallbackFetch(cliLines: unknown[]) {
+// Go-plan key: /provider/v1 answers 403, so the executor falls back to /v1/generate.
+function goPlanFallbackFetch(cliLines: unknown[]) {
   globalThis.fetch = async (url) => {
     const urlStr = String(url);
     if (urlStr.includes("/provider/v1/chat/completions")) {
-      return new Response(JSON.stringify({ error: { code: "model_not_found" } }), {
-        status: 404,
+      return new Response(JSON.stringify({ error: { code: "upgrade_required" } }), {
+        status: 403,
         headers: { "Content-Type": "application/json" },
       });
     }
-    if (urlStr.includes("/alpha/generate")) {
+    if (urlStr.includes("/v1/generate")) {
       const cliSse = cliLines.map((line) => `data: ${JSON.stringify(line)}\n\n`).join("");
       return new Response(cliSse, {
         status: 200,
@@ -61,7 +61,7 @@ function finishWith(totalUsage: Record<string, unknown>) {
 }
 
 async function runNonStream(totalUsage: Record<string, unknown>): Promise<Usage> {
-  cliFallbackFetch(finishWith(totalUsage));
+  goPlanFallbackFetch(finishWith(totalUsage));
   const { response, url } = await (
     await getExecutor("command-code")
   ).execute({
@@ -70,7 +70,7 @@ async function runNonStream(totalUsage: Record<string, unknown>): Promise<Usage>
     credentials: { apiKey: "cc_go_plan_key" },
     body: { messages: [{ role: "user", content: "hi" }] },
   });
-  assert.ok(url.includes("/alpha/generate"));
+  assert.ok(url.includes("/v1/generate"));
   const json = (await response.json()) as { usage: Usage };
   return json.usage;
 }
@@ -167,7 +167,7 @@ test("Command Code emits no cache-creation field when no cache write is reported
 });
 
 test("Command Code streaming usage chunk carries the cache-write tokens", async () => {
-  cliFallbackFetch(
+  goPlanFallbackFetch(
     finishWith({
       inputTokens: 100,
       outputTokens: 20,

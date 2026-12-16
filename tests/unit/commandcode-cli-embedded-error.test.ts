@@ -36,18 +36,18 @@ function chunkedBody(chunks: Chunk[]): ReadableStream<Uint8Array> {
   });
 }
 
-/** 404 on the provider endpoint, then the given NDJSON chunks on /alpha/generate. */
+/** 403 on the provider endpoint, then the given NDJSON chunks on /v1/generate. */
 function mockCliFallback(chunks: Chunk[]): { cliCalls: number } {
   const counter = { cliCalls: 0 };
   globalThis.fetch = async (url) => {
     const urlStr = String(url);
     if (urlStr.includes("/provider/v1/")) {
-      return new Response(JSON.stringify({ error: { message: "model_not_found" } }), {
-        status: 404,
+      return new Response(JSON.stringify({ error: { message: "upgrade_required" } }), {
+        status: 403,
         headers: { "Content-Type": "application/json" },
       });
     }
-    if (urlStr.includes("/alpha/generate")) {
+    if (urlStr.includes("/v1/generate")) {
       counter.cliCalls++;
       return new Response(chunkedBody(chunks), {
         status: 200,

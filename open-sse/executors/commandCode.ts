@@ -33,10 +33,11 @@ import { executeCommandCodeViaAcp, resolveCommandCodeTransport } from "./command
 
 type JsonRecord = Record<string, unknown>;
 
-export const COMMAND_CODE_VERSION = process.env.COMMAND_CODE_VERSION?.trim() || "1.88.0";
+export const COMMAND_CODE_VERSION = process.env.COMMAND_CODE_VERSION?.trim() || "1.96.1";
 
 /**
- * Legacy /alpha/generate headers. Provider API requests and key validation never use these.
+ * CLI-mimic headers for the /v1/generate fallback and API-key probe (CLI 1.96.1
+ * wire format: `x-cli-environment: production`, `x-cli-surface: cli`).
  */
 export function buildCommandCodeCliHeaders(
   apiKey: string,
@@ -45,6 +46,7 @@ export function buildCommandCodeCliHeaders(
   return {
     "Content-Type": "application/json",
     Authorization: `Bearer ${apiKey}`,
+    "User-Agent": "cli",
     "x-command-code-version": COMMAND_CODE_VERSION,
     "x-cli-environment": "production",
     "x-cli-surface": "cli",
@@ -182,7 +184,7 @@ function buildOpenAiBody(model: string, body: unknown, stream: boolean): { body:
   return { body: out };
 }
 
-// ── CLI Body Builder & Converters (/alpha/generate fallback) ─────────────────
+// ── CLI Body Builder & Converters (/v1/generate fallback) ────────────────────
 
 function toolCallArgumentsString(value: unknown): string {
   if (isRecord(value)) return JSON.stringify(value);
@@ -964,12 +966,13 @@ export class CommandCodeExecutor extends BaseExecutor {
 
   buildCliUrl() {
     const baseUrl = (this.config.baseUrl || "https://api.commandcode.ai").replace(/\/$/, "");
-    return `${baseUrl}/alpha/generate`;
+    return `${baseUrl}/v1/generate`;
   }
 
   /**
-   * Legacy fallback for a model missing from the Provider API (404).
-   * Rebuilds the body in Command Code's CLI shape and posts to /alpha/generate.
+   * Fallback path when the flat provider endpoint rejects with 403/404 (e.g. a Go
+   * plan without Provider API access, or a model only served on the CLI endpoint).
+   * Rebuilds the body in Command Code's CLI shape and posts to /v1/generate.
    */
   private async executeCliFallback(input: {
     model: string;
@@ -1168,10 +1171,10 @@ export class CommandCodeExecutor extends BaseExecutor {
       return { response: upstream, url, headers, transformedBody };
     }
 
-    // A 403 (including Go without API credits) is an access decision. Replaying
-    // the prompt on the CLI endpoint would hide the original provider error.
-    if (upstream.status === 404) {
-      // /alpha/generate is Chat-shaped, so a Responses request must be projected
+    // Fallback: If /provider/v1/chat/completions returns 403 (e.g. Go plan without Provider
+    // API access) or 404, fallback to /v1/generate (CLI endpoint).
+    if (upstream.status === 403 || upstream.status === 404) {
+      // /v1/generate is Chat-shaped, so a Responses request must be projected
       // onto `messages` first. When it has no faithful CLI form, skip the fallback
       // and surface the upstream error rather than replaying a mangled body.
       const cliShaped = isResponsesShapedBody(sanitizedBody)

@@ -812,3 +812,85 @@ test("CommandCodeExecutor sanitizes ACP pre-commit errors into structured JSON e
   assert.match(body.error.message, /cmdc/i);
   assert.equal(body.error.code, "cli_not_found");
 });
+
+test("COMMAND_CODE_CLI_TRANSPORT switches Go-plan execution between HTTP /v1/generate fallback and ACP", async () => {
+  const prevEnv = process.env.COMMAND_CODE_CLI_TRANSPORT;
+  const prevFetch = globalThis.fetch;
+  const httpUrls: string[] = [];
+  let acpCalls = 0;
+
+  __setCommandCodeAcpRunnerForTesting(async () => {
+    acpCalls += 1;
+    return {
+      text: "Hello via ACP",
+      reasoning: "",
+      toolCalls: [],
+      stopReason: "stop",
+      usage: { inputTokens: 4, outputTokens: 3, totalTokens: 7 },
+    };
+  });
+
+  globalThis.fetch = async (url) => {
+    const urlStr = String(url);
+    httpUrls.push(urlStr);
+    if (urlStr.includes("/provider/v1/chat/completions")) {
+      return new Response(
+        JSON.stringify({ error: { message: "upgrade_required", code: "upgrade_required" } }),
+        { status: 403, headers: { "Content-Type": "application/json" } }
+      );
+    }
+    if (urlStr.includes("/v1/generate")) {
+      const cliSse =
+        'data: {"type":"text-delta","text":"Hello via HTTP v1/generate"}\n\n' +
+        'data: {"type":"finish","finishReason":"stop","usage":{"inputTokens":4,"outputTokens":3,"totalTokens":7}}\n\n';
+      return new Response(cliSse, {
+        status: 200,
+        headers: { "Content-Type": "text/event-stream" },
+      });
+    }
+    return new Response("Not found", { status: 404 });
+  };
+
+  try {
+    const executor = new CommandCodeExecutor();
+
+    // 1. HTTP mode (explicit env): 403 on /provider/v1 falls back to /v1/generate; ACP never runs.
+    process.env.COMMAND_CODE_CLI_TRANSPORT = "http";
+    const httpResult = await executor.execute({
+      model: "deepseek/deepseek-v4.1-flash",
+      stream: false,
+      credentials: { apiKey: "cc_go_plan_key" },
+      body: { messages: [{ role: "user", content: "Hi" }] },
+    });
+    assert.equal(acpCalls, 0);
+    assert.equal(httpUrls.length, 2);
+    assert.ok(httpUrls[0].includes("/provider/v1/chat/completions"));
+    assert.ok(httpUrls[1].includes("/v1/generate"));
+    assert.ok(httpResult.url.includes("/v1/generate"));
+    const httpJson = (await httpResult.response.json()) as {
+      choices: Array<{ message: { content: string } }>;
+    };
+    assert.equal(httpJson.choices[0].message.content, "Hello via HTTP v1/generate");
+
+    // 2. ACP mode (via env): routes through cmdc ACP; HTTP fetch is never called.
+    httpUrls.length = 0;
+    process.env.COMMAND_CODE_CLI_TRANSPORT = "acp";
+    const acpResult = await executor.execute({
+      model: "deepseek/deepseek-v4.1-flash",
+      stream: false,
+      credentials: { apiKey: "cc_go_plan_key" },
+      body: { messages: [{ role: "user", content: "Hi" }] },
+    });
+    assert.equal(acpCalls, 1);
+    assert.equal(httpUrls.length, 0);
+    assert.equal(acpResult.url, "cmdc-acp://deepseek/deepseek-v4.1-flash");
+    const acpJson = (await acpResult.response.json()) as {
+      choices: Array<{ message: { content: string } }>;
+    };
+    assert.equal(acpJson.choices[0].message.content, "Hello via ACP");
+  } finally {
+    globalThis.fetch = prevFetch;
+    if (prevEnv === undefined) delete process.env.COMMAND_CODE_CLI_TRANSPORT;
+    else process.env.COMMAND_CODE_CLI_TRANSPORT = prevEnv;
+  }
+});

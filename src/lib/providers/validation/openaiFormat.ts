@@ -1,9 +1,12 @@
 // OpenAI/Gemini-format + Bedrock provider key validators (bedrock, openai-like, command-code, gemini-like, openai-compatible).
 // Extracted from validation.ts (god-file decomposition) — top-level functions; behavior is
 // byte-identical to the original inline defs.
+import { randomUUID } from "node:crypto";
 import { getRegistryEntry } from "@omniroute/open-sse/config/providerRegistry.ts";
+import { buildCommandCodeCliHeaders } from "@omniroute/open-sse/executors/commandCode.ts";
 import {
   COMMAND_CODE_ZDR_HEADER,
+  applyCommandCodeZdrHeader,
   isCommandCodeZdrEnabled,
 } from "@omniroute/open-sse/executors/commandCode/zdr.ts";
 import { probeCommandCodeAcpHealth } from "@omniroute/open-sse/services/commandCodeAcpClient.ts";
@@ -244,14 +247,13 @@ export async function validateCommandCodeProvider({
     entry?.models?.find((model) => model.id === "deepseek/deepseek-v4-flash")?.id ||
     "deepseek/deepseek-v4-flash";
 
-  return validateDirectChatProvider({
+  const resolvedApiKey = typeof apiKey === "string" ? apiKey : "";
+  const result = await validateDirectChatProvider({
     url,
-    forbiddenError:
-      "Command Code denied API access (403). On Go, use the official CLI (cmdc) or separate API credits. GOAT and higher plans include API access.",
     providerSpecificData,
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${apiKey}`,
+      Authorization: `Bearer ${resolvedApiKey}`,
       Accept: "text/event-stream",
       ...(isCommandCodeZdrEnabled(providerSpecificData) ? { [COMMAND_CODE_ZDR_HEADER]: "1" } : {}),
     },
@@ -262,6 +264,71 @@ export async function validateCommandCodeProvider({
       max_tokens: 1,
     },
   });
+
+  if (result.valid) {
+    return result;
+  }
+
+  // Fallback: Accounts on the Go plan receive 403 on /provider/v1/chat/completions
+  // because API access is restricted to Provider tier. Fallback to probing /v1/generate.
+  try {
+    const generateUrl = `${baseUrl}/v1/generate`;
+    const generateHeaders = buildCommandCodeCliHeaders(resolvedApiKey, randomUUID());
+    applyCustomUserAgent(generateHeaders, providerSpecificData);
+    applyCommandCodeZdrHeader(generateHeaders, providerSpecificData);
+
+    const generateBody = {
+      config: {
+        workingDir: "/workspace",
+        date: new Date().toISOString().slice(0, 10),
+        environment: "external",
+        structure: [],
+        isGitRepo: false,
+        currentBranch: "",
+        mainBranch: "",
+        gitStatus: "",
+        recentCommits: [],
+      },
+      memory: "",
+      taste: "",
+      skills: "",
+      permissionMode: "standard",
+      threadId: randomUUID(),
+      params: {
+        model: validationModelId,
+        stream: true,
+        max_tokens: 1,
+        messages: [{ role: "user", content: "test" }],
+      },
+    };
+
+    const generateRes = await validationWrite(generateUrl, {
+      method: "POST",
+      headers: generateHeaders,
+      body: JSON.stringify(generateBody),
+    });
+
+    if (generateRes.ok) {
+      return { valid: true, error: null, method: "command_code_generate" };
+    }
+
+    if (generateRes.status === 401 || generateRes.status === 403) {
+      return { valid: false, error: "Invalid API key" };
+    }
+
+    // 400 (e.g. insufficient credits), 422, 429 indicates key is authentic and recognized
+    if (generateRes.status === 400 || generateRes.status === 422 || generateRes.status === 429) {
+      return { valid: true, error: null, method: "command_code_generate" };
+    }
+
+    if (generateRes.status >= 500) {
+      return { valid: false, error: `Provider unavailable (${generateRes.status})` };
+    }
+  } catch (error: unknown) {
+    return toValidationErrorResult(error);
+  }
+
+  return result;
 }
 
 // HuggingFace fine-grained Inference-Provider tokens are valid even when
