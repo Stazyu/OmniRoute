@@ -912,7 +912,7 @@ test("Command Code executor falls back to /v1/generate on 403 (e.g. Go plan with
   assert.ok(calls[0].url.includes("/provider/v1/chat/completions"));
   assert.ok(calls[1].url.includes("/v1/generate"));
   assert.equal(calls[1].headers["x-cli-environment"], "production");
-  assert.equal(calls[1].headers["x-command-code-version"], "1.96.1");
+  assert.equal(calls[1].headers["x-command-code-version"], "1.96.2");
   assert.equal(calls[1].headers["User-Agent"], "cli");
   const config = calls[1].body.config as Record<string, unknown>;
   assert.equal(config.environment, "external");

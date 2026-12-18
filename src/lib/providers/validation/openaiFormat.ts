@@ -3,7 +3,10 @@
 // byte-identical to the original inline defs.
 import { randomUUID } from "node:crypto";
 import { getRegistryEntry } from "@omniroute/open-sse/config/providerRegistry.ts";
-import { buildCommandCodeCliHeaders } from "@omniroute/open-sse/executors/commandCode.ts";
+import {
+  buildCommandCodeCliHeaders,
+  normalizeCommandCodeApiKey,
+} from "@omniroute/open-sse/executors/commandCode.ts";
 import {
   COMMAND_CODE_ZDR_HEADER,
   applyCommandCodeZdrHeader,
@@ -234,6 +237,7 @@ export async function validateCommandCodeProvider({
         };
   }
 
+  const cleanKey = normalizeCommandCodeApiKey(apiKey);
   const entry = getRegistryEntry("command-code");
   const baseUrl = normalizeBaseUrl(entry?.baseUrl || "https://api.commandcode.ai");
   const chatPath = entry?.chatPath || "/provider/v1/chat/completions";
@@ -247,13 +251,12 @@ export async function validateCommandCodeProvider({
     entry?.models?.find((model) => model.id === "deepseek/deepseek-v4-flash")?.id ||
     "deepseek/deepseek-v4-flash";
 
-  const resolvedApiKey = typeof apiKey === "string" ? apiKey : "";
   const result = await validateDirectChatProvider({
     url,
     providerSpecificData,
     headers: {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${resolvedApiKey}`,
+      Authorization: `Bearer ${cleanKey}`,
       Accept: "text/event-stream",
       ...(isCommandCodeZdrEnabled(providerSpecificData) ? { [COMMAND_CODE_ZDR_HEADER]: "1" } : {}),
     },
@@ -273,7 +276,7 @@ export async function validateCommandCodeProvider({
   // because API access is restricted to Provider tier. Fallback to probing /v1/generate.
   try {
     const generateUrl = `${baseUrl}/v1/generate`;
-    const generateHeaders = buildCommandCodeCliHeaders(resolvedApiKey, randomUUID());
+    const generateHeaders = buildCommandCodeCliHeaders(cleanKey, randomUUID());
     applyCustomUserAgent(generateHeaders, providerSpecificData);
     applyCommandCodeZdrHeader(generateHeaders, providerSpecificData);
 

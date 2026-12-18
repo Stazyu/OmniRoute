@@ -31,6 +31,11 @@ import {
   supportsProviderQuota,
   isProviderQuotaVisible,
 } from "@/shared/utils/providerQuotaVisibility";
+import {
+  isAnthropicCompatibleProvider,
+  isOpenAICompatibleProvider,
+} from "@/shared/constants/providers";
+import { useProviderNodeMap } from "@/lib/display/useProviderNodeMap";
 import useEmailPrivacyStore from "@/store/emailPrivacyStore";
 import { useNotificationStore } from "@/store/notificationStore";
 
@@ -57,7 +62,7 @@ import { useAutomaticQuotaRequests } from "./useAutomaticQuotaRequests";
 import CodexResetCreditsModal from "./CodexResetCreditsModal";
 import { useVisibleQuotaData } from "./useVisibleQuotaData";
 import { useCodexResetCreditRedemption } from "./useCodexResetCreditRedemption";
-import { PROVIDER_LABEL, PROVIDER_ORDER, TIER_FILTERS } from "./constants";
+import { buildQuotaProviderLabels, PROVIDER_ORDER, TIER_FILTERS } from "./constants";
 import { formatAutoRefreshCountdown } from "./formatters";
 import { translateUsageOrFallback, type UsageTranslationValues } from "./i18nFallback";
 import { compareTr } from "@/shared/utils/turkishText";
@@ -346,6 +351,20 @@ export default function ProviderLimits({
     Record<string, Record<string, number>>
   >({});
   const [globalThresholdDefault, setGlobalThresholdDefault] = useState<number>(98);
+  // Only a custom (compatible) provider needs a node name; skip the request otherwise.
+  const hasCustomProvider = connections.some(
+    ({ provider }) =>
+      isOpenAICompatibleProvider(provider) || isAnthropicCompatibleProvider(provider)
+  );
+  const nodeMap = useProviderNodeMap(hasCustomProvider);
+  const providerLabels = useMemo(
+    () =>
+      buildQuotaProviderLabels(
+        connections.map(({ provider }) => provider),
+        nodeMap
+      ),
+    [connections, nodeMap]
+  );
 
   useEffect(() => {
     let alive = true;
@@ -662,11 +681,11 @@ export default function ProviderLimits({
     return [...filteredConnections].sort((a, b) =>
       compareQuotaConnections(a, b, {
         providerOrder: PROVIDER_ORDER,
-        providerLabels: PROVIDER_LABEL,
+        providerLabels,
         compare: compareTr,
       })
     );
-  }, [filteredConnections]);
+  }, [filteredConnections, providerLabels]);
   const visibleQuotaData = useVisibleQuotaData(sortedConnections, quotaData);
 
   const resolvedPlanByConnection = useMemo(
@@ -790,7 +809,7 @@ export default function ProviderLimits({
     return [...filtered].sort((a, b) =>
       compareQuotaConnections(a, b, {
         providerOrder: PROVIDER_ORDER,
-        providerLabels: PROVIDER_LABEL,
+        providerLabels,
         compare: compareTr,
         accountCompare: (x, y) => {
           const sx = statusRank[statusByConnection[x.id] || "empty"];
@@ -804,6 +823,7 @@ export default function ProviderLimits({
     );
   }, [
     sortedConnections,
+    providerLabels,
     tierByConnection,
     tierFilter,
     purchaseTypeFilter,
@@ -1043,7 +1063,7 @@ export default function ProviderLimits({
                 <option value="all">{tr("filterProviderAll", "All providers")}</option>
                 {providerOptions.map((provider) => (
                   <option key={provider} value={provider}>
-                    {PROVIDER_LABEL[provider] || provider}
+                    {providerLabels[provider] || provider}
                   </option>
                 ))}
               </Select>
@@ -1100,7 +1120,7 @@ export default function ProviderLimits({
           errors={errors}
           lastRefreshedAt={lastRefreshedAt}
           emailsVisible={emailsVisible}
-          providerLabels={PROVIDER_LABEL}
+          providerLabels={providerLabels}
           renderInlineQuotaSummary={(quota) => renderInlineQuotaSummary(quota.quotas)}
           onRefresh={refreshProvider}
           onOpenCutoff={(conn) => {

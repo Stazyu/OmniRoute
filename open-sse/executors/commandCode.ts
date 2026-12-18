@@ -33,11 +33,23 @@ import { executeCommandCodeViaAcp, resolveCommandCodeTransport } from "./command
 
 type JsonRecord = Record<string, unknown>;
 
-export const COMMAND_CODE_VERSION = process.env.COMMAND_CODE_VERSION?.trim() || "1.96.1";
+export const COMMAND_CODE_VERSION = process.env.COMMAND_CODE_VERSION?.trim() || "1.96.2";
 
 /**
- * CLI-mimic headers for the /v1/generate fallback and API-key probe (CLI 1.96.1
- * wire format: `x-cli-environment: production`, `x-cli-surface: cli`).
+ * A Command Code key is sometimes saved with its "Bearer " prefix (pasted from a curl
+ * example). Strip it so every request sends exactly one `Bearer <key>` (#22710).
+ */
+export function normalizeCommandCodeApiKey(apiKey: unknown): string {
+  return String(apiKey || "")
+    .trim()
+    .replace(/^Bearer\s+/i, "");
+}
+
+/**
+ * CLI-mimic headers for the /v1/generate fallback and the API-key probe,
+ * aligned with the official CLI wire format (`x-cli-environment: production`,
+ * `x-cli-surface: cli`), which is unchanged from 1.88.0 to 1.96.2. The chat path sends
+ * none of these.
  */
 export function buildCommandCodeCliHeaders(
   apiKey: string,
@@ -45,7 +57,7 @@ export function buildCommandCodeCliHeaders(
 ): Record<string, string> {
   return {
     "Content-Type": "application/json",
-    Authorization: `Bearer ${apiKey}`,
+    Authorization: `Bearer ${normalizeCommandCodeApiKey(apiKey)}`,
     "User-Agent": "cli",
     "x-command-code-version": COMMAND_CODE_VERSION,
     "x-cli-environment": "production",
@@ -1063,7 +1075,7 @@ export class CommandCodeExecutor extends BaseExecutor {
   }): Record<string, string> {
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
-      Authorization: `Bearer ${input.apiKey}`,
+      Authorization: `Bearer ${normalizeCommandCodeApiKey(input.apiKey)}`,
       Accept: input.stream ? "text/event-stream" : "application/json",
     };
     if (
