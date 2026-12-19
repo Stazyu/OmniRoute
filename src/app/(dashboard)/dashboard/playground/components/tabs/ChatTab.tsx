@@ -56,6 +56,44 @@ interface ChatTabProps {
   onMetricsUpdate?: (metrics: StreamMetrics) => void;
 }
 
+const AUTO_SCROLL_FOLLOW_THRESHOLD_PX = 48;
+
+type SentinelPosition = "in-view" | "above" | "below";
+
+function findScrollParent(el: HTMLElement | null): HTMLElement | null {
+  let current = el?.parentElement ?? null;
+  while (current && current !== document.body && current !== document.documentElement) {
+    const { overflowY } = window.getComputedStyle(current);
+    if (overflowY === "auto" || overflowY === "scroll" || overflowY === "overlay") {
+      return current;
+    }
+    current = current.parentElement;
+  }
+  return null;
+}
+
+function getScrollTop(scrollParent: HTMLElement | null): number {
+  return scrollParent ? scrollParent.scrollTop : window.scrollY;
+}
+
+function getSentinelPosition(
+  sentinel: HTMLElement,
+  scrollParent: HTMLElement | null
+): SentinelPosition {
+  const rect = sentinel.getBoundingClientRect();
+  const bounds = scrollParent
+    ? scrollParent.getBoundingClientRect()
+    : { top: 0, bottom: window.innerHeight };
+
+  if (rect.bottom < bounds.top) {
+    return "above";
+  }
+  if (rect.top > bounds.bottom + AUTO_SCROLL_FOLLOW_THRESHOLD_PX) {
+    return "below";
+  }
+  return "in-view";
+}
+
 function isFocusOutsideChat(chatRoot: HTMLElement | null): boolean {
   const active = document.activeElement;
   if (!active || active === document.body || active === document.documentElement) {
