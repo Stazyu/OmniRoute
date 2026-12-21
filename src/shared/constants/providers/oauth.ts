@@ -165,6 +165,23 @@ export const OAUTH_PROVIDERS = {
     freeNote:
       "The official Antigravity client includes a weekly baseline quota. This path runs the unmodified CLI over ACP.",
   },
+  "google-ai-ultra-hermes": {
+    id: "google-ai-ultra-hermes",
+    serviceKinds: ["llm"],
+    alias: "gau",
+    name: "Google AI Ultra (Hermes)",
+    icon: "auto_awesome",
+    color: "#4285F4",
+    textIcon: "GAU",
+    website: "https://portal.nousresearch.com",
+    subscriptionRisk: true,
+    riskNoticeVariant: "oauth",
+    hasFree: false,
+    authHint:
+      "Sign in with the Google account that holds your AI Ultra plan. The sign-in uses the same Desktop OAuth client, PKCE and DPoP flow as Hermes, and inference goes straight to generativelanguage.googleapis.com under the Gemini API Unpaid Services terms.",
+    freeNote:
+      "Requires a Google AI Ultra plan. The desktop-config client pair is fetched from Nous Research's Portal at sign-in and refresh.",
+  },
   kiro: {
     id: "kiro",
     serviceKinds: ["llm"],
@@ -410,7 +427,7 @@ export const OAUTH_PROVIDERS = {
     textIcon: "CB",
     website: "https://copilot.tencent.com",
     subscriptionRisk: true,
-    riskNoticeVariant: "oauth",
+    riskNoticeVariant: "unofficial-service",
     authHint:
       "Tencent CodeBuddy CN (copilot.tencent.com). Sign in via the official CLI device-code flow, or paste a direct API key (sent as Authorization: Bearer). Catalog: GLM / Kimi / MiniMax / DeepSeek / Hunyuan.",
   },
@@ -427,7 +444,7 @@ export const OAUTH_PROVIDERS = {
     freeNote:
       "The Free plan includes 100 credits per month in the CodeBuddy client, plus a limited-time daily promotional bonus (codebuddy.ai pricing docs, checked 2026-12-07). Credits are CodeBuddy's own unit, not tokens.",
     subscriptionRisk: true,
-    riskNoticeVariant: "oauth",
+    riskNoticeVariant: "unofficial-service",
     authHint:
       "CodeBuddy International (codebuddy.ai). Sign in via the device-code flow, or paste a direct API key (sent as Authorization: Bearer). Catalog: GLM / Kimi / MiniMax / DeepSeek / Hunyuan.",
   },
@@ -444,7 +461,7 @@ export const OAUTH_PROVIDERS = {
     freeNote:
       "The Free plan includes 100 credits per month in the WorkBuddy client, plus a limited-time daily promotional bonus (workbuddy.ai pricing docs, checked 2026-12-07). Credits are WorkBuddy's own unit, not tokens.",
     subscriptionRisk: true,
-    riskNoticeVariant: "oauth",
+    riskNoticeVariant: "unofficial-service",
     // Not to be confused with CodeBuddy CN above: WorkBuddy is a separate
     // Tencent agent platform on its own host and account system, and a
     // CodeBuddy account does not work here.

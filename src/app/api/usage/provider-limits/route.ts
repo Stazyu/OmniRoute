@@ -5,7 +5,10 @@ import {
   getSanitizedCachedProviderLimitsMap,
   syncAllProviderLimits,
 } from "@/lib/usage/providerLimits";
-import { attachConnectionSpeedStats } from "@/lib/usage/connectionSpeedStats";
+import {
+  attachConnectionSpeedStats,
+  getCachedConnectionSpeedStats,
+} from "@/lib/usage/connectionSpeedStats";
 import { AUTHZ_HEADER_PEER_LOCALITY } from "@/server/authz/headers";
 
 /**
@@ -16,7 +19,10 @@ import { AUTHZ_HEADER_PEER_LOCALITY } from "@/server/authz/headers";
 export async function GET() {
   try {
     return NextResponse.json({
-      caches: attachConnectionSpeedStats(await getSanitizedCachedProviderLimitsMap()),
+      caches: attachConnectionSpeedStats(
+        await getSanitizedCachedProviderLimitsMap(),
+        getCachedConnectionSpeedStats
+      ),
       intervalMinutes: getProviderLimitsSyncIntervalMinutes(),
       lastAutoSyncAt: await getLastProviderLimitsAutoSyncTime(),
     });

@@ -294,6 +294,8 @@ export interface ModelRowProps {
   onSaveContextWindowOverride?: (modelId: string, value: number | null) => Promise<void>;
   savingContextOverride?: boolean;
   supportsVision?: boolean;
+  // Manual "Vision capable" override (#23363), same control as compatible rows.
+  // Opt-in: without the callback no checkbox renders.
   visionOverride?: boolean | null;
   onSaveVisionOverride?: (modelId: string, value: boolean | null) => Promise<boolean>;
   savingVisionOverride?: boolean;
@@ -410,13 +412,6 @@ export default function ModelRow({
             {t("visionCapableLabel")}
           </Badge>
         )}
-        <ModelVisionOverrideEditor
-          modelId={model.id}
-          value={visionOverride}
-          onSave={onSaveVisionOverride}
-          saving={savingVisionOverride}
-          t={t}
-        />
         {model.liveCatalogMissing && (
           <Badge
             variant="warning"
@@ -489,6 +484,13 @@ export default function ModelRow({
               <span>{providerText(t, "blacklistModel", "Blacklist")}</span>
             </Button>
           )}
+          <ModelVisionOverrideEditor
+            modelId={model.id}
+            value={visionOverride}
+            onSave={onSaveVisionOverride}
+            saving={savingVisionOverride}
+            t={t}
+          />
           {onSaveContextWindowOverride && (
             <ContextWindowOverrideEditButton editor={contextEditor} t={t} />
           )}

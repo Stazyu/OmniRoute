@@ -30,6 +30,8 @@ export async function GET(
         allowRotatingRefresh: true,
         includeResetCredits: true,
         allowAgyCli: request.headers.get(AUTHZ_HEADER_PEER_LOCALITY) === "loopback",
+        // A dashboard view: the one place the Antigravity weekly widget is read.
+        includeWeeklySummary: true,
       }
     );
     const responseUsage =

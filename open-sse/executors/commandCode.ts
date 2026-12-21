@@ -13,7 +13,6 @@ import {
   CommandCodeUnsupportedImageError,
   convertUserContentParts,
   isCommandCodeVisionModel,
-  normalizeCliTextContent,
   normalizeCommandCodeWireModel,
   normalizeContentText,
 } from "./commandCode/vision.ts";
@@ -28,8 +27,9 @@ import {
 import { applyReasoningEffortRecovery } from "./base/reasoningEffortRecovery.ts";
 import { applyFieldDowngradeRecovery } from "./base/fieldDowngradeRecovery.ts";
 import { peekCommandCodeCliStream } from "./commandCode/cliEmbeddedError.ts";
-import { commandCodeSessionId } from "./commandCode/sessionId.ts";
+import { commandCodeSessionId, providerConversationParams } from "./commandCode/sessionId.ts";
 import { executeCommandCodeViaAcp, resolveCommandCodeTransport } from "./commandCode/acpExecutor.ts";
+import { MalformedToolCallArgumentsError } from "../handlers/chatCore/malformedToolCallArguments.ts";
 
 type JsonRecord = Record<string, unknown>;
 
@@ -101,6 +101,24 @@ function recordOrEmpty(value: unknown): JsonRecord {
     }
   }
   return {};
+}
+
+// No input is a zero-argument call. An input that is not a JSON object is a broken call: fail it
+// instead of running the tool with {}. The typed error ends as a 502 `malformed_tool_call_arguments`
+// without cooling the connection down, as it does for the response translator.
+function toolCallInput(event: JsonRecord): JsonRecord {
+  const raw = event.input ?? event.args ?? event.arguments;
+  if (raw == null || (typeof raw === "string" && !raw.trim())) return {};
+  if (isRecord(raw)) return raw;
+  if (typeof raw === "string") {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (isRecord(parsed)) return parsed;
+    } catch {
+      // fall through to the error below
+    }
+  }
+  throw new MalformedToolCallArgumentsError();
 }
 
 function clampMaxTokens(value: unknown): number | undefined {
@@ -291,7 +309,7 @@ function convertMessages(
   for (const message of source) {
     const role = stringValue(message.role);
     if (role === "system" || role === "developer") {
-      const text = normalizeCliTextContent(message.content, model || "");
+      const text = normalizeContentText(message.content);
       if (text) system.push(text);
       continue;
     }
@@ -306,7 +324,7 @@ function convertMessages(
 
     if (role === "assistant") {
       const parts: unknown[] = [];
-      const text = normalizeCliTextContent(message.content, model || "");
+      const text = normalizeContentText(message.content);
       if (text) parts.push({ type: "text", text });
 
       for (const call of asRecordArray(message.tool_calls)) {
@@ -435,6 +453,9 @@ function parseStreamLine(line: string): unknown | undefined {
 type FinishReason = "stop" | "length" | "tool_calls" | "content_filter";
 
 function mapFinishReason(reason: unknown): FinishReason {
+  // `error` fails the turn, as an `error` frame does. `other` (stopped for other reasons) and
+  // `unknown` (no finish reason sent) do not say the turn failed, so they keep ending as `stop`.
+  if (reason === "error") throw new Error('Command Code finished with reason "error"');
   if (reason === "tool-calls" || reason === "tool_calls" || reason === "toolUse")
     return "tool_calls";
   if (reason === "content-filter" || reason === "content_filter") return "content_filter";
@@ -541,7 +562,7 @@ function applyEventToAggregate(
       state.reasoning += stringValue(event.text) || "";
       break;
     case "tool-call": {
-      const args = recordOrEmpty(event.input ?? event.args ?? event.arguments);
+      const args = toolCallInput(event);
       state.toolCalls.push({
         id: stringValue(event.toolCallId) || stringValue(event.id) || randomUUID(),
         type: "function",
@@ -734,7 +755,7 @@ function createStreamResponse(
           }
           case "tool-call": {
             const index = state.toolCalls.length;
-            const args = recordOrEmpty(event.input ?? event.args ?? event.arguments);
+            const args = toolCallInput(event);
             const toolCall = {
               id: stringValue(event.toolCallId) || stringValue(event.id) || randomUUID(),
               type: "function",
@@ -815,6 +836,8 @@ function createStreamResponse(
             controller.close();
           }
         } catch (error) {
+          // The stream failed: close the upstream body too, before the lock is released below.
+          reader.cancel().catch(() => undefined);
           controller.error(error);
         } finally {
           signal?.removeEventListener("abort", abort);
@@ -1065,11 +1088,28 @@ export class CommandCodeExecutor extends BaseExecutor {
     return { response, url: cliUrl, headers: cliHeaders, transformedBody: cliTransformedBody };
   }
 
+  /** Conversation-stable CommandCode-Session-Id for this provider request. */
+  private sessionId(
+    body: unknown,
+    transformedBody: unknown,
+    credentials: ExecuteInput["credentials"],
+    clientHeaders: Record<string, string> | null | undefined
+  ): string {
+    const apiKey = credentials?.apiKey || credentials?.accessToken;
+    return commandCodeSessionId({
+      body,
+      params: providerConversationParams(transformedBody),
+      clientHeaders,
+      tenantKey: credentials?.connectionId || apiKey || "",
+    });
+  }
+
   /** Headers for the flat provider endpoint (chat completions / responses). */
   private buildProviderHeaders(input: {
     model: string;
     apiKey: string;
     stream: boolean;
+    sessionId: string;
     upstreamExtraHeaders?: Record<string, string>;
     providerSpecificData?: unknown;
   }): Record<string, string> {
@@ -1077,6 +1117,7 @@ export class CommandCodeExecutor extends BaseExecutor {
       "Content-Type": "application/json",
       Authorization: `Bearer ${normalizeCommandCodeApiKey(input.apiKey)}`,
       Accept: input.stream ? "text/event-stream" : "application/json",
+      "CommandCode-Session-Id": input.sessionId,
     };
     if (
       getModelTargetFormat("command-code", normalizeCommandCodeWireModel(input.model)) === "claude"
@@ -1155,10 +1196,17 @@ export class CommandCodeExecutor extends BaseExecutor {
       : this.buildUrl(wireModel);
 
     const providerSpecificData = credentials?.providerSpecificData;
+    const sessionId = this.sessionId(
+      sanitizedBody,
+      initialTransformedBody,
+      credentials,
+      clientHeaders
+    );
     const headers = this.buildProviderHeaders({
       model: wireModel,
       apiKey,
       stream,
+      sessionId,
       upstreamExtraHeaders,
       providerSpecificData,
     });
