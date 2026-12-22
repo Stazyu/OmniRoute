@@ -56,7 +56,6 @@ import {
 import {
   validateMuseSparkWebProvider,
   validateAdaptaWebProvider,
-  validateTinyCmsWebProvider,
   validateClaudeWebProvider,
   validateGeminiWebProvider,
   validateCopilotM365WebProvider,
@@ -539,7 +538,6 @@ async function dispatchProviderValidation({
     "muse-spark-web": validateMuseSparkWebProvider,
     "inner-ai": validateInnerAiProvider,
     "adapta-web": validateAdaptaWebProvider,
-    "tinycms-web": validateTinyCmsWebProvider,
     "claude-web": validateClaudeWebProvider,
     "gemini-web": validateGeminiWebProvider,
     "notion-web": validateNotionWebProvider,

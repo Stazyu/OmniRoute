@@ -193,6 +193,8 @@ export type ExecuteProviderRequestDeps = {
   skipUpstreamRetry: boolean;
   nonReplayableRequest?: boolean;
   requestUpstreamStartTimeoutMs?: number;
+  /** Antigravity: another account can take this request (see ExecuteInput). */
+  accountFailoverAvailable?: boolean;
   stream: boolean;
   streamController: { signal: AbortSignal };
   targetFormat: string;
@@ -273,6 +275,7 @@ export async function executeProviderRequest(
     skipUpstreamRetry,
     nonReplayableRequest = false,
     requestUpstreamStartTimeoutMs,
+    accountFailoverAvailable = false,
     stream,
     streamController,
     targetFormat,
@@ -551,6 +554,7 @@ export async function executeProviderRequest(
                         ),
                         onCredentialsRefreshed: fencedCredentialsRefreshed,
                         skipUpstreamRetry,
+                        accountFailoverAvailable,
                         nonReplayableRequest,
                         contextEditing: { enabled: contextEditingEnabled },
                         correlationId,
@@ -773,6 +777,9 @@ export async function executeProviderRequest(
                           onCredentialsRefreshed: fencedCredentialsRefreshed,
                           skipUpstreamRetry,
                           nonReplayableRequest,
+                          // Same-account recovery cannot switch accounts, so a 503 here keeps
+                          // the executor's wait-and-retry instead of failing the reopen.
+                          accountFailoverAvailable: false,
                           contextEditing: { enabled: contextEditingEnabled },
                           correlationId,
                           ...(agyConversationId && { agyConversationId }),
