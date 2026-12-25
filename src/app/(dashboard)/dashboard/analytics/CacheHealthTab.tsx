@@ -69,8 +69,8 @@ type Translator = ((key: string, values?: Record<string, unknown>) => string) & 
   has?: (key: string) => boolean;
 };
 
-function text(t: Translator, key: string, fallback: string) {
-  return typeof t.has === "function" && t.has(key) ? t(key) : fallback;
+function text(t: Translator, key: string, fallback: string, values?: Record<string, unknown>) {
+  return typeof t.has === "function" && t.has(key) ? t(key, values) : fallback;
 }
 
 const compact = (n: number) => n.toLocaleString(undefined, { maximumFractionDigits: 0 });
@@ -329,7 +329,12 @@ export default function CacheHealthTab() {
                 hint={
                   data.truncated
                     ? text(t, "cacheHealthTruncated", "newest 5000 only")
-                    : `${compact(data.warmCalls)} warm · ${compact(data.coldCalls)} cold`
+                    : text(
+                        t,
+                        "cacheHealthWarmCold",
+                        `${compact(data.warmCalls)} warm · ${compact(data.coldCalls)} cold`,
+                        { warm: compact(data.warmCalls), cold: compact(data.coldCalls) }
+                      )
                 }
               />
             </div>
@@ -364,8 +369,8 @@ export default function CacheHealthTab() {
                 <TableRow>
                   <TableHead>{text(t, "cacheHealthModel", "Model")}</TableHead>
                   <TableHead numeric>{text(t, "cacheHealthCalls", "Calls")}</TableHead>
-                  <TableHead numeric>{text(t, "cacheHealthRead", "Read")}</TableHead>
-                  <TableHead numeric>{text(t, "cacheHealthWrite", "Written")}</TableHead>
+                  <TableHead numeric>{text(t, "cacheHealthReadColumn", "Read")}</TableHead>
+                  <TableHead numeric>{text(t, "cacheHealthWriteColumn", "Written")}</TableHead>
                   <TableHead numeric>W/R</TableHead>
                   <TableHead numeric>{text(t, "cacheHealthHeavy", "Heavy")}</TableHead>
                 </TableRow>
