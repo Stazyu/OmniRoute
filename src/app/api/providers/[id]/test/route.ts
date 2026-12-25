@@ -1283,10 +1283,6 @@ async function runConnectionTest(
   // connection down. Returns null for non-app-server connections (fall through).
   const appServerResult = await testCodexAppServerConnection(connection);
 
-  // A runtime diagnosis already answers the test (no CLI installed, or the
-  // wrong auth mode for the provider). Probing upstream on top of it only adds
-  // the 401 cascade this early return exists to prevent — and on the ACP
-  // transport it would also spawn the CLI for a probe that cannot change.
   if ((runtime as any)?.diagnosis) {
     result = {
       valid: false,

@@ -107,7 +107,7 @@ test("every text of the Cache Health tab follows the language", async (t) => {
 });
 
 test("the empty window of the Cache Health tab follows the language", async (t) => {
-  summary = { ...SUMMARY, verdict: "no-data", byModel: [] };
+  summary = { ...SUMMARY, verdict: "no-data", totalCalls: 0, byModel: [] };
   show(t, marked(en.analytics));
   await screen.findByText(/No calls with cache accounting/);
   assert.deepEqual(untranslated(), []);
