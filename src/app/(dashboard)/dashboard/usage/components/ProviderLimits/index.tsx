@@ -1130,6 +1130,7 @@ export default function ProviderLimits({
           lastRefreshedAt={lastRefreshedAt}
           emailsVisible={emailsVisible}
           providerLabels={providerLabels}
+          now={clockNow}
           renderInlineQuotaSummary={(quota) => renderInlineQuotaSummary(quota.quotas)}
           onRefresh={refreshProvider}
           onOpenCutoff={(conn) => {
