@@ -73,7 +73,6 @@ import {
   createTranslateCommentaryFilter,
 } from "./responsesCommentaryDrop.ts";
 import { buildErrorBody } from "./error.ts";
-
 import { parseTextualToolCallCandidate, isValidToolCallHeaderPrefix } from "./textualToolCall.ts";
 import { pickResponsesTextPart, type ResponsesTextPart } from "./responsesTextPart.ts";
 import { stripObfuscationZeroWidth } from "./zeroWidth.ts";
@@ -97,6 +96,7 @@ import {
   collectClientToolChoiceToolNames,
   collectDeclaredToolNames,
 } from "../translator/response/openai-responses/declaredToolName.ts";
+import { resolveStreamToolSearchToolNames } from "../translator/request/openai-responses/additionalTools.ts";
 import { findDeclaredToolName } from "../services/declaredToolCasing.ts";
 import { appendToolCallNameDelta } from "./toolCallName.ts";
 import {
@@ -230,6 +230,7 @@ type StreamOptions = {
    */
   dropResponsesCommentary?: boolean;
   customToolNames?: ReadonlySet<string>;
+  toolSearchToolNames?: ReadonlySet<string>;
   /**
    * Byte budget for the transform's readable and writable queues.
    *
@@ -297,6 +298,7 @@ type TranslateState = ReturnType<typeof initState> & {
   /** The CLIENT request's `tools[]` — the authority on tool-name casing for Anthropic-format clients. */
   clientTools?: unknown;
   customToolNames?: ReadonlySet<string>;
+  toolSearchToolNames?: ReadonlySet<string>;
   requestToolIdentityMap?: Map<string, { namespace: string; name: string }> | null;
   upstreamError?: {
     status: number;
@@ -1217,6 +1219,7 @@ export function createSSEStream(options: StreamOptions = {}) {
           toolChoiceToolNames: collectClientToolChoiceToolNames(clientToolChoice, body),
           clientTools,
           customToolNames,
+          toolSearchToolNames: resolveStreamToolSearchToolNames(body, options.toolSearchToolNames),
           requestToolIdentityMap,
         }
       : null;
