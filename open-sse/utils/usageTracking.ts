@@ -10,6 +10,7 @@ import {
   getNoCacheTokens,
   getPromptCacheCreationTokensOrNull,
   getPromptCacheReadTokensOrNull,
+  getReasoningTokensOrNull,
 } from "@/lib/usage/tokenAccounting";
 import { FORMATS } from "../translator/formats.ts";
 import { positiveReportedTotal } from "./reportedCounter.ts";
@@ -1099,7 +1100,8 @@ export function extractUsage(chunk: UsagePayloadLike | null | undefined) {
             : cachedTokens > 0
               ? "hit"
               : "miss",
-        reasoning_tokens: thoughts,
+        // Gemini omits the counter when it has none to report: keep it unreported, not zero.
+        ...(usageMeta.thoughtsTokenCount == null ? {} : { reasoning_tokens: thoughts }),
       })
     );
   }
@@ -1178,6 +1180,18 @@ export function estimateUsage(
   targetFormat: string = FORMATS.OPENAI
 ) {
   return formatUsage(estimateInputTokens(body), estimateOutputTokens(contentLength), targetFormat);
+}
+
+/**
+ * Token details of a routing event. Each value is null when the provider does not report it,
+ * so a missing counter is never exported as zero.
+ */
+export function routingUsageDetails(usage: unknown) {
+  return {
+    cacheReadTokens: getPromptCacheReadTokensOrNull(usage),
+    cacheWriteTokens: getPromptCacheCreationTokensOrNull(usage),
+    reasoningTokens: getReasoningTokensOrNull(usage),
+  };
 }
 
 /**

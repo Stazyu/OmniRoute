@@ -4,6 +4,12 @@ import { discoverRosebud, projectRosebudCatalog } from "@/lib/rosebud/provider";
 import { GPT_6_3_ASTRA, isAstraSlug } from "@omniroute/open-sse/config/gpt62Models.ts";
 import { isSyncedAtFresh } from "@/lib/db/models/syncedCatalogFreshness";
 import { NextResponse } from "next/server";
+import { requireManagementAuth } from "@/lib/api/requireManagementAuth";
+import {
+  createDiscoveryReconciliation,
+  discoveryReconciliationPayload,
+  type DiscoveryReconciliationRecorder,
+} from "@/lib/providerModels/discoveryReconciliation";
 import { isQwenworkProvider } from "@omniroute/open-sse/services/qwenwork.ts";
 import { getQwenworkCatalog } from "@omniroute/open-sse/services/qwenworkCatalog.ts";
 import { getByteplusBaseUrl } from "@omniroute/open-sse/config/byteplus.ts";
@@ -253,6 +259,14 @@ export async function GET(
     const excludeCustom = preview || searchParams.get("excludeCustom") === "true";
     const refresh = preview || searchParams.get("refresh") === "true";
     const includeCandidates = searchParams.get("includeCandidates") === "true";
+    const includeExcludedModelIds = searchParams.get("includeExcludedModelIds") === "true";
+    if (includeExcludedModelIds) {
+      const authError = await requireManagementAuth(request, {
+        alwaysRequireAuth: true,
+        requiredAccessTokenScope: "admin",
+      });
+      if (authError) return authError;
+    }
     const chatOnly =
       searchParams.get("chatOnly") === "true" ||
       request.headers.get("x-omniroute-model-surface")?.toLowerCase() === "chat";
@@ -582,7 +596,9 @@ export async function GET(
     const buildApiDiscoveryResponse = async (
       models: any[],
       warning?: string,
-      extraPayload: Record<string, unknown> = {}
+      extraPayload: Record<string, unknown> = {},
+      reconciliation: DiscoveryReconciliationRecorder | null = null,
+      paginationComplete = true
     ) => {
       if (preview) {
         return buildResponse({
@@ -597,6 +613,10 @@ export async function GET(
         connectionId,
         models,
         ownBaseUrl
+      );
+      const diagnosticPayload = discoveryReconciliationPayload(
+        paginationComplete ? reconciliation : null,
+        discoveredModels.length
       );
       if (discoveredModels.length > 0) {
         // #6976 — merge curated embedding/rerank specialty entries (e.g.
@@ -617,6 +637,7 @@ export async function GET(
           source: "api",
           ...(warning ? { warning } : {}),
           ...extraPayload,
+          ...diagnosticPayload,
         });
       }
 
@@ -627,6 +648,7 @@ export async function GET(
         buildDiscoveryFallbackResponse({
           cacheWarning: "No remote models discovered, using cached catalog",
           localWarning: "No remote models discovered, using local catalog",
+          extraPayload: diagnosticPayload,
           failure,
         }) ??
         buildResponse({
@@ -635,6 +657,7 @@ export async function GET(
           models: [],
           source: "local_catalog",
           warning: "No remote models discovered",
+          ...diagnosticPayload,
           failure,
         })
       );
@@ -2849,8 +2872,12 @@ export async function GET(
       fetchOptions.body = JSON.stringify(config.body);
     }
 
+    const reconciliation = config.reconcilesUpstreamRows
+      ? createDiscoveryReconciliation(includeExcludedModelIds && !excludeHidden)
+      : null;
     let allModels: any[] = [];
-    let pageUrl = url;
+    // A remaining URL means an advertised page was not fetched.
+    let pageUrl: string | null = url;
     let pageCount = 0;
     const MAX_PAGES = 20; // Safety limit
     const seenTokens = new Set<string>();
@@ -2888,7 +2915,7 @@ export async function GET(
       }
 
       const data = await response.json();
-      let pageModels = config.parseResponse(data);
+      let pageModels = config.parseResponse(data, reconciliation ?? undefined);
       if (getProviderConnectionFamilyIds("alibaba").includes(provider)) {
         const { parseAlibabaModelStudioModelsForConnection } =
           await import("./discovery/providerModelsConfig.ts");
@@ -2901,14 +2928,17 @@ export async function GET(
 
       if (config.nextPageUrl) {
         const nextUrl = config.nextPageUrl(data, pageUrl);
+        pageUrl = nextUrl;
         if (!nextUrl || seenPageUrls.has(nextUrl)) break;
         seenPageUrls.add(nextUrl);
-        pageUrl = nextUrl;
         continue;
       }
 
       const nextPageToken = data.nextPageToken;
-      if (!nextPageToken) break;
+      if (!nextPageToken) {
+        pageUrl = null;
+        break;
+      }
       if (seenTokens.has(nextPageToken)) {
         console.warn(`[models] ${provider}: duplicate nextPageToken detected, stopping pagination`);
         break;
@@ -2980,7 +3010,7 @@ export async function GET(
       }
     }
 
-    return buildApiDiscoveryResponse(allModels);
+    return buildApiDiscoveryResponse(allModels, undefined, {}, reconciliation, !pageUrl);
   } catch (error) {
     if (error instanceof StaleCodexOperationError) {
       return errorResponse(409, error.message);
