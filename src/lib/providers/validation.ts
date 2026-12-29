@@ -67,6 +67,7 @@ import {
   validateInnerAiProvider,
   validateNotionWebProvider,
   validateSyntxProvider,
+  validateTwinmindProvider,
 } from "./validation/webProvidersB";
 import {
   validateHerokuProvider,
@@ -555,6 +556,8 @@ async function dispatchProviderValidation({
     "t3-web": validateT3WebProvider,
     syntx: validateSyntxProvider,
     stx: validateSyntxProvider,
+    twinmind: validateTwinmindProvider,
+    tm: validateTwinmindProvider,
     "azure-openai": validateAzureOpenAIProvider,
     "azure-ai": validateAzureAiProvider,
     "voyage-ai": ({ apiKey, providerSpecificData }: any) => {
