@@ -74,7 +74,6 @@ import { handleNvidiaNimImageGeneration } from "./imageGeneration/providers/nvid
 import { handleSegmindImageGeneration } from "./imageGeneration/providers/segmind.ts";
 import { handleUcImageGeneration } from "./imageGeneration/providers/ucImage.ts";
 import { handleCursorAgentImageGeneration } from "./imageGeneration/providers/cursorAgentImage.ts";
-import { handleAgyCliImageGeneration } from "./imageGeneration/providers/agyCliImage.ts";
 import { handleMinimaxImageGeneration } from "./imageGeneration/providers/minimax.ts";
 import { handleCloudflareAiImageGeneration } from "./imageGeneration/providers/cloudflareAi.ts";
 import { buildXaiImageRequest } from "./imageGeneration/providers/xaiImage.ts";
@@ -797,10 +796,6 @@ export async function handleImageGeneration({
       log,
       peerLocality,
     });
-  }
-
-  if (providerConfig.format === "agy-cli-image") {
-    return handleAgyCliImageGeneration({ model, provider, body, credentials, log, peerLocality });
   }
 
   if (providerConfig.format === "maxai-image") {

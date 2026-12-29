@@ -1,41 +1,14 @@
 /**
- * Antigravity CLI (ACP) image generation — OpenAI `/v1/images/generations`
- * backed by the signed-in `agy` CLI.
- *
- * The ACP connection holds no token, and `agy models` does not list image
- * models, so `--model` cannot take one. The CLI still generates images from a
- * normal turn and writes the file, so this handler runs one locked `-p` turn
- * per image and reads what it wrote.
- *
- * Two callers share this handler:
- * - the public image dispatcher, which passes the selected connection's
- *   credentials; the fork resolves that account's home and CLI binary and
- *   allows loopback/LAN callers (Hard Rules #15 + #17).
- * - the local admin action (`/api/providers/agy-acp/images`), which passes no
- *   credentials; upstream requires loopback there and spawns the operator's
- *   own `agy` from PATH with an allowlisted environment.
- *
- * The public image dispatcher never imports the local-action route, and the
- * local action's route enforces loopback + admin auth before dispatch.
+ * Image generation for a local OmniRoute administrator. The installed agy CLI
+ * runs under the operator's own account. The public image dispatcher never
+ * imports this module.
  */
-
 import { spawn } from "node:child_process";
 import { constants } from "node:fs";
 import { mkdtemp, open, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  accountEnv,
-  agyHomeOf,
-  agySpawnSpec,
-  findAgyBinary,
-  type SpawnSpec,
-} from "../../../services/agyCliPlatform.ts";
-import { adoptOAuthTokenHome } from "../../../executors/agyCliExecutor.ts";
-import { sanitizeErrorMessage } from "../../../utils/error.ts";
 import { saveImageErrorResult, saveImageSuccessResult } from "../../imageResult.ts";
-
-export const AGY_CLI_IMAGE_FORMAT = "agy-cli-image";
 
 const LOCAL_PATH = "/api/providers/agy-acp/images";
 const MAX_IMAGE_BYTES = 16 * 1024 * 1024;
@@ -45,8 +18,6 @@ const DEFAULT_MAX_CONCURRENT = 2;
 const MAX_N = 4;
 /** The account's default text model; the CLI rejects the image ids themselves. */
 const TURN_MODEL = "gemini-4-hydrogen";
-
-const SPAWN_ALLOWED_LOCALITIES = new Set(["loopback", "lan"]);
 
 const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 const JPEG_MAGIC = Buffer.from([0xff, 0xd8, 0xff]);
@@ -176,15 +147,7 @@ function cliEnvironment(): NodeJS.ProcessEnv {
   return env;
 }
 
-/**
- * How to reach the CLI. The dispatcher path resolves one account's binary and
- * environment; the local action spawns the operator's `agy` from PATH.
- */
-type SpawnTarget =
-  | { binary: string; env: NodeJS.ProcessEnv }
-  | { binary: null; env: NodeJS.ProcessEnv };
-
-type RunOptions = { target: SpawnTarget; workspace: string; prompt: string; timeoutMs: number };
+type RunOptions = { workspace: string; prompt: string; timeoutMs: number };
 
 function runAgyImageTurn(opts: RunOptions): Promise<void> {
   const args = [
@@ -195,22 +158,13 @@ function runAgyImageTurn(opts: RunOptions): Promise<void> {
     "--print-timeout",
     `${Math.ceil(opts.timeoutMs / 1000)}s`,
   ];
-  const spec: SpawnSpec =
-    opts.target.binary !== null
-      ? agySpawnSpec(opts.target.binary, args, process.platform, opts.target.env)
-      : {
-          file: process.platform === "win32" ? "agy.exe" : "agy",
-          args,
-          options: {},
-        };
   return new Promise((resolve, reject) => {
-    const child = spawn(spec.file, spec.args, {
+    const child = spawn(process.platform === "win32" ? "agy.exe" : "agy", args, {
       cwd: opts.workspace,
-      env: opts.target.env,
+      env: cliEnvironment(),
       stdio: "ignore",
       windowsHide: true,
       shell: false,
-      ...spec.options,
     });
     let timedOut = false;
     const timer = setTimeout(() => {
@@ -233,13 +187,11 @@ function runAgyImageTurn(opts: RunOptions): Promise<void> {
 async function generateOneImage(
   userPrompt: string,
   size: unknown,
-  timeoutMs: number,
-  target: SpawnTarget
+  timeoutMs: number
 ): Promise<Buffer> {
   const workspace = await mkdtemp(join(tmpdir(), "omni-agy-img-"));
   try {
     await runAgyImageTurn({
-      target,
       workspace,
       timeoutMs,
       prompt: buildAgyImagePrompt(userPrompt, join(workspace, "out.png"), size),
@@ -250,21 +202,12 @@ async function generateOneImage(
   }
 }
 
-type AgyImageCredentials = {
-  connectionId?: string;
-  accessToken?: string | null;
-  refreshToken?: string | null;
-  expiresAt?: string | null;
-  providerSpecificData?: Record<string, unknown> | null;
-};
-
 type AgyImageRequest = {
   model: string;
   provider: string;
   body: { prompt?: unknown; size?: unknown; n?: unknown; timeout_ms?: unknown };
-  credentials?: AgyImageCredentials | null;
-  log?: { info?: (...args: unknown[]) => void; error?: (...args: unknown[]) => void };
   peerLocality?: string | null;
+  credentials?: null;
 };
 
 function imageFailure(error: unknown): [number, string] {
@@ -281,72 +224,23 @@ export async function handleAgyCliImageGeneration({
   model,
   provider,
   body,
-  credentials,
-  log,
   peerLocality,
 }: AgyImageRequest) {
-  const startTime = Date.now();
-  // The dispatcher passes the selected connection's credentials; the local
-  // admin action passes none and stays loopback-only. A credentialed spawn
-  // resolves one account home, so the LAN gate the fork already applies to the
-  // dispatcher path (loopback/LAN) holds there.
-  const hasCredentials = credentials != null;
-  const context = {
-    provider,
-    model,
-    startTime,
-    path: hasCredentials ? "/v1/images/generations" : LOCAL_PATH,
-  };
+  const context = { provider, model, startTime: Date.now(), path: LOCAL_PATH };
   const fail = (status: number, error: string) =>
     saveImageErrorResult({ ...context, status, error });
-  const localityAllowed = hasCredentials
-    ? peerLocality != null && SPAWN_ALLOWED_LOCALITIES.has(peerLocality)
-    : peerLocality === "loopback";
-  if (!localityAllowed) {
-    return fail(
-      403,
-      hasCredentials
-        ? "AGY CLI image generation spawns a local process and is only available from localhost or the private LAN OmniRoute runs on."
-        : "Local image generation requires a loopback connection."
-    );
-  }
+  if (peerLocality !== "loopback")
+    return fail(403, "Local image generation requires a loopback connection.");
   const prompt = typeof body.prompt === "string" ? body.prompt.trim() : "";
   if (!prompt) return fail(400, "A prompt is required.");
-
-  let target: SpawnTarget;
-  if (hasCredentials) {
-    let home = agyHomeOf(credentials);
-    if (!home) home = await adoptOAuthTokenHome(credentials);
-    if (!home) {
-      return fail(
-        401,
-        "This ACP connection has no account home — sign the account in again from the dashboard."
-      );
-    }
-    const binary = findAgyBinary(process.env, home);
-    if (!binary) {
-      return fail(
-        501,
-        "agy CLI not found for this account home. Reinstall the Antigravity CLI."
-      );
-    }
-    target = {
-      binary,
-      env: { ...process.env, ...accountEnv(home), AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
-    };
-  } else {
-    target = { binary: null, env: cliEnvironment() };
-  }
-
   const timeoutMs = resolveTimeoutMs(body.timeout_ms);
   const count = normalizePositiveInt(body.n, 1, MAX_N);
-  if (log?.info) log.info("IMAGE", `${provider}/${model} (agy-cli-image) | n=${count}`);
   const images: Array<{ b64_json: string; revised_prompt: string }> = [];
   try {
     for (let i = 0; i < count; i++) {
       await acquireSlot();
       try {
-        const buf = await generateOneImage(prompt, body.size, timeoutMs, target);
+        const buf = await generateOneImage(prompt, body.size, timeoutMs);
         images.push({ b64_json: buf.toString("base64"), revised_prompt: prompt });
       } finally {
         releaseSlot();
@@ -354,9 +248,6 @@ export async function handleAgyCliImageGeneration({
     }
     return saveImageSuccessResult({ ...context, images });
   } catch (error) {
-    const [status, message] = imageFailure(error);
-    if (log?.error)
-      log.error("IMAGE", `${provider} agy-cli-image error: ${sanitizeErrorMessage(message)}`);
-    return fail(status, message);
+    return fail(...imageFailure(error));
   }
 }

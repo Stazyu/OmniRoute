@@ -85,22 +85,6 @@ test("the local action refuses a LAN request and a missing locality", async () =
   }
 });
 
-test("a LAN caller with connection credentials reaches the account home check", async () => {
-  // The dispatcher path carries the selected connection, so the fork allows
-  // LAN there; a credential without an account home is refused with 401
-  // instead of the loopback-only 403 above.
-  const result = await handleAgyCliImageGeneration({
-    model: "gemini-3.1-flash-image",
-    provider: "agy-acp",
-    body: { prompt: "a red square" },
-    credentials: {},
-    peerLocality: "lan",
-  });
-  assert.equal(result.success, false);
-  assert.ok("status" in result);
-  assert.equal(result.status, 401);
-});
-
 test(
   "local CLI returns only raster data and cleans up after success and failure",
   {
