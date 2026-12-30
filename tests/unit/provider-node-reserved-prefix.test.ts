@@ -318,9 +318,28 @@ test("shared set size includes live REGISTRY and retired Designer + Felo + Qwen 
   // renderhour is retired at its operator's request. It served media only, so it was never in
   // the REGISTRY walk: its tombstone adds one prefix (608 → 609).
   // Moondream registers id == alias (609 → 610).
-  assert.equal(RESERVED_PREFIX_COUNT, 610);
+  // Clarifai, Lambda AI, Galadriel, CrofAI, PlayHT and the duplicate gitlawb-gmi entry are
+  // retired: their ids and aliases are tombstones in RUNTIME_RETIRED_PROVIDER_IDS. Only
+  // "clarifai" and "playht" were not reserved before (610 → 612).
+  // EU-Jev, AI SENSE, FastGPT Cloud, iAsk and AkashML register id == alias (612 → 617).
+  // Coze China registers id == alias (617 → 618).
+  // Fluence registers id "fluence" and alias "fluence" (one prefix, +1: 618 → 619).
+  // Atlara reserves its id "atlara" and alias "atl" (619 → 621).
+  assert.equal(RESERVED_PREFIX_COUNT, 621);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("agy-acp"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("renderhour"), true);
+  for (const id of [
+    "clarifai",
+    "lambda-ai",
+    "lambda",
+    "galadriel",
+    "crof",
+    "playht",
+    "gitlawb-gmi",
+    "glb-gmi",
+  ]) {
+    assert.equal(RESERVED_PROVIDER_PREFIXES.has(id), true, id);
+  }
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("tinycms-web"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("tcw"), true);
   assert.equal(isReservedProviderPrefix(" TCW "), true);
@@ -341,6 +360,8 @@ test("shared set size includes live REGISTRY and retired Designer + Felo + Qwen 
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("infomaniak"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("imk"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("lunomi"), true);
+  assert.equal(RESERVED_PROVIDER_PREFIXES.has("atlara"), true);
+  assert.equal(RESERVED_PROVIDER_PREFIXES.has("atl"), true);
   for (const id of ["getnadir", "vispark-in", "zerogpu", "darkbloom", "clfaigateway"]) {
     assert.equal(RESERVED_PROVIDER_PREFIXES.has(id), true, id);
   }
@@ -359,6 +380,8 @@ test("shared set size includes live REGISTRY and retired Designer + Felo + Qwen 
   }
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("aigrow"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("scaledown"), true);
+  assert.equal(RESERVED_PROVIDER_PREFIXES.has("atlara"), true);
+  assert.equal(RESERVED_PROVIDER_PREFIXES.has("atl"), true);
   for (const id of ["bilibili-index-translate", "hanzo", "unisound", "infini-ai", "router9"]) {
     assert.equal(RESERVED_PROVIDER_PREFIXES.has(id), true, id);
   }

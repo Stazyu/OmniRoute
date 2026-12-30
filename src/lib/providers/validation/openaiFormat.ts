@@ -27,6 +27,11 @@ import { addModelsSuffix, normalizeBaseUrl, resolveChatUrl } from "./urlHelpers"
 import { applyCustomUserAgent, buildBearerHeaders, mergeConnectionCustomHeaders } from "./headers";
 import { toValidationErrorResult, validationRead, validationWrite } from "./transport";
 import { validateDirectChatProvider } from "./directChatProbe";
+import {
+  COMMAND_CODE_GO_PLAN_MESSAGE,
+  hasPlanHarnessEvidence,
+} from "@omniroute/open-sse/services/planHarnessRefusal.ts";
+import { readRefusalText } from "@omniroute/open-sse/utils/responseBodyCap.ts";
 import { extractCozeValidationError } from "./cozeError";
 
 export async function validateBedrockProvider({ apiKey, providerSpecificData = {} }: any) {
@@ -208,6 +213,11 @@ export async function validateOpenAILikeProvider({
   }
 }
 
+/** The Go plan refusal says nothing about the key, so it is not reported as an invalid one. */
+function explainGoPlanRefusal(text: string): string | null {
+  return hasPlanHarnessEvidence(text) ? COMMAND_CODE_GO_PLAN_MESSAGE : null;
+}
+
 export async function validateCommandCodeProvider({
   apiKey,
   providerSpecificData = {},
@@ -266,8 +276,11 @@ export async function validateCommandCodeProvider({
       stream: true,
       max_tokens: 1,
     },
+    explainForbidden: explainGoPlanRefusal,
   });
 
+  // A Go plan refusal is not final here: /v1/generate serves Go plan keys, so a
+  // refused direct probe still gets the CLI-endpoint attempt below.
   if (result.valid) {
     return result;
   }
@@ -316,7 +329,8 @@ export async function validateCommandCodeProvider({
     }
 
     if (generateRes.status === 401 || generateRes.status === 403) {
-      return { valid: false, error: "Invalid API key" };
+      const refusalText = await readRefusalText(generateRes);
+      return { valid: false, error: explainGoPlanRefusal(refusalText) ?? "Invalid API key" };
     }
 
     // 400 (e.g. insufficient credits), 422, 429 indicates key is authentic and recognized

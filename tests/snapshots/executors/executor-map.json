@@ -215,6 +215,11 @@
       "configSource": "<custom-config>",
       "provider": "copilot-web"
     },
+    "coze-cn": {
+      "className": "CozeCnExecutor",
+      "configSource": "coze-cn",
+      "provider": "coze-cn"
+    },
     "cpa": {
       "className": "CliproxyapiExecutor",
       "configSource": "<custom-config>",
@@ -409,6 +414,11 @@
       "className": "HyperAgentExecutor",
       "configSource": "<custom-config>",
       "provider": "hyperagent"
+    },
+    "iask": {
+      "className": "IaskExecutor",
+      "configSource": "iask",
+      "provider": "iask"
     },
     "in-ai": {
       "className": "InnerAiExecutor",
@@ -756,6 +766,6 @@
       "provider": "zai-web"
     }
   },
-  "keyCount": 151,
+  "keyCount": 152,
   "sharedInstances": []
 }
