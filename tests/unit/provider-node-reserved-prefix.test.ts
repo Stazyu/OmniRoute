@@ -320,12 +320,15 @@ test("shared set size includes live REGISTRY and retired Designer + Felo + Qwen 
   // Moondream registers id == alias (609 → 610).
   // Clarifai, Lambda AI, Galadriel, CrofAI, PlayHT and the duplicate gitlawb-gmi entry are
   // retired: their ids and aliases are tombstones in RUNTIME_RETIRED_PROVIDER_IDS. Only
-  // "clarifai" and "playht" were not reserved before (610 → 612).
-  // EU-Jev, AI SENSE, FastGPT Cloud, iAsk and AkashML register id == alias (612 → 617).
-  // Coze China registers id == alias (617 → 618).
-  // Fluence registers id "fluence" and alias "fluence" (one prefix, +1: 618 → 619).
-  // Atlara reserves its id "atlara" and alias "atl" (619 → 621).
-  assert.equal(RESERVED_PREFIX_COUNT, 621);
+  // "clarifai" and "playht" were not reserved before (609 → 611).
+  // EU-Jev, AI SENSE, FastGPT Cloud, iAsk and AkashML register id == alias (611 → 616).
+  // Coze China registers id == alias (616 → 617).
+  // Fluence registers id "fluence" and alias "fluence" (one prefix, +1: 617 → 618).
+  // Atlara reserves its id "atlara" and alias "atl" (618 → 620).
+  // Flatkey, Hengpan AI Gateway and Hopscotch register id == alias (620 → 623).
+  // Fork: the ACP provider reserves id "agy-acp" (623 → 624).
+  assert.equal(RESERVED_PREFIX_COUNT, 624);
+  assert.equal(RESERVED_PROVIDER_PREFIXES.has("flatkey"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("agy-acp"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("renderhour"), true);
   for (const id of [
@@ -362,6 +365,7 @@ test("shared set size includes live REGISTRY and retired Designer + Felo + Qwen 
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("lunomi"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("atlara"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("atl"), true);
+  assert.equal(RESERVED_PROVIDER_PREFIXES.has("hopscotch"), true);
   for (const id of ["getnadir", "vispark-in", "zerogpu", "darkbloom", "clfaigateway"]) {
     assert.equal(RESERVED_PROVIDER_PREFIXES.has(id), true, id);
   }

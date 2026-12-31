@@ -119,13 +119,13 @@ export class AcpManager extends EventEmitter {
     };
     this.sessions.set(session.id, session);
     this.observeProcess(session);
-    if (session.backendMode === "acp")
+    if (session.backendMode === "acp") {
       this.initializeNative(session, cwd, {
         httpMcpServers,
         onToolUpdate: nativeOptions?.onToolUpdate,
         onUsageUpdate: nativeOptions?.onUsageUpdate,
       });
-    else {
+    } else {
       child.stdout?.setEncoding("utf8");
       child.stdout?.on("data", (chunk: string) => this.collectOutput(session, "stdout", chunk));
     }

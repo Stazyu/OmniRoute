@@ -1,3 +1,4 @@
+import { parseApiKeyBanReason } from "@/shared/constants/apiKeyBanReasons";
 /**
  * db/apiKeys.js — API key management.
  */
@@ -21,6 +22,7 @@ import {
 } from "./apiKeyGroups";
 import { deleteOverridesForKey } from "./budgetRules";
 import { sqliteBudgetCounterStore } from "./budgetCounters";
+import { deleteServedResponsesForKey } from "./responsesServedStores";
 import { ensureApiKeyFallbackColumns } from "./apiKeyColumnFallbacks";
 import { SYNTHETIC_ENV_API_KEY_ID } from "@/shared/constants/apiKeyIdentities";
 import { timingSafeCompare } from "@/shared/utils/timingSafeCompare";
@@ -1053,6 +1055,8 @@ export async function updateApiKeyPermissions(
     throttleDelayMs?: number | null;
     rateLimits?: string | null;
     isBanned?: number;
+    banTime?: string;
+    banReason?: string | null;
     maxSessions?: number;
     expiresAt?: string | null;
     scopes?: string;
@@ -1168,6 +1172,18 @@ export async function updateApiKeyPermissions(
   if (normalized.isBanned !== undefined) {
     updates.push("is_banned = @isBanned");
     params.isBanned = normalized.isBanned ? 1 : 0;
+    params.banTime = new Date().toISOString();
+    updates.push(
+      "banned_at = CASE WHEN @isBanned = 0 THEN NULL WHEN is_banned = 1 THEN banned_at ELSE @banTime END"
+    );
+    params.banReason = parseApiKeyBanReason(normalized.banReason);
+    updates.push(
+      `ban_reason = CASE
+        WHEN @isBanned = 0 THEN NULL
+        WHEN @banReason IS NOT NULL THEN @banReason
+        WHEN is_banned = 1 THEN ban_reason
+        ELSE NULL END`
+    );
   }
 
   if (normalized.expiresAt !== undefined) {
@@ -1403,6 +1419,7 @@ export async function updateApiKeyPermissions(
 
   if (normalized.noLog !== undefined) {
     setNoLog(id, normalized.noLog);
+    if (normalized.noLog) deleteServedResponsesForKey(id);
   }
 
   // Invalidate per-key policy and filtered model-catalog caches after the atomic write.
@@ -1425,6 +1442,7 @@ export async function deleteApiKey(id: string) {
 
   db.prepare("DELETE FROM domain_budgets WHERE api_key_id = ?").run(id);
   db.prepare("DELETE FROM domain_cost_history WHERE api_key_id = ?").run(id);
+  deleteServedResponsesForKey(id);
   deleteOverridesForKey(id);
   sqliteBudgetCounterStore.deleteSubject("key", id);
   setNoLog(id, false);
