@@ -378,6 +378,18 @@ export const DEFAULT_PRICING_INFERENCE = {
       long_context: { threshold: 272_000, input: 20, output: 75, cached: 2, cache_creation: 25 },
     },
   },
+  routerplus: {
+    // RouterPlus's listed USD/1M rates from the public catalog at
+    // https://app.routerplus.com/api/models.json (checked 2027-01-01). The
+    // gateway routes each model to its cheapest eligible deployment, so live
+    // prices can differ per request; billed responses carry usage.cost.
+    "claude-haiku-4-5": { input: 1, output: 5, cached: 0.1, cache_creation: 1.25 },
+    "claude-sonnet-5": { input: 2, output: 10, cached: 0.2, cache_creation: 2.5 },
+    "gpt-4o-mini": { input: 0.15, output: 0.6, cached: 0.075 },
+    "deepseek/deepseek-v4-flash": { input: 0.23, output: 0.62, cached: 0.0028 },
+    "z-ai/glm-5.2": { input: 1.4, output: 4.4, cached: 0.26 },
+    "moonshotai/kimi-k2.6": { input: 1.25, output: 5.3, cached: 0.21 },
+  },
   fastrun: {
     // fastrun's USD/1M rates (consumption tax included), verified 2026-12-23 at
     // https://fastrun.si/api/models. Input is prompt_tokens minus cached_tokens; thinking

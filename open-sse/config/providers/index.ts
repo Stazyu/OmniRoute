@@ -429,6 +429,7 @@ import { nodecodeProvider } from "./registry/nodecode/index.ts";
 import { fluenceProvider } from "./registry/fluence/index.ts";
 import { hopscotchProvider } from "./registry/hopscotch/index.ts";
 import { scenepondProvider } from "./registry/scenepond/index.ts";
+import { routerplusProvider } from "./registry/routerplus/index.ts";
 import { paraloncloudProvider } from "./registry/paraloncloud/index.ts";
 import { empiriolabsProvider } from "./registry/empiriolabs/index.ts";
 import { trustedrouterProvider } from "./registry/trustedrouter/index.ts";
@@ -912,6 +913,7 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   iask: iaskProvider,
   hopscotch: hopscotchProvider,
   scenepond: scenepondProvider,
+  routerplus: routerplusProvider,
   sidehop: sidehopProvider,
   ainestra: ainestraProvider,
   popnow: popnowProvider,
