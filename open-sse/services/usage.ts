@@ -101,6 +101,7 @@ import { getTavilyUsage } from "./usage/tavily.ts";
 import { getJinaUsage } from "./usage/jina.ts";
 import { getVolcenginePlanUsage } from "./usage/volcenginePlan.ts";
 import { getCommandCodeUsage } from "./usage/command-code.ts";
+import { getOpenkodoUsage } from "./usage/openkodo.ts";
 import { getQwenTokenPlanUsage } from "./usage/qwen-token-plan.ts";
 import { getConolUsage } from "./conolUsage.ts";
 import { getSyntheticUsage } from "./usage/synthetic.ts";
@@ -358,6 +359,8 @@ export async function getUsageForProvider(
       return await getVolcenginePlanUsage(apiKey || "", provider, providerSpecificData);
     case "command-code":
       return await getCommandCodeUsage(apiKey || accessToken || "", id || "");
+    case "openkodo":
+      return await getOpenkodoUsage(apiKey || "");
     case "conol-web":
     case "cnl":
       return await getConolUsage(apiKey || accessToken, providerSpecificData, id || "");
@@ -434,6 +437,7 @@ export const __testing = {
   getTavilyUsage,
   getJinaUsage,
   getCommandCodeUsage,
+  getOpenkodoUsage,
   getVertexUsage,
   getMiniMaxAuthErrorMessage,
   getMiniMaxErrorSummary,

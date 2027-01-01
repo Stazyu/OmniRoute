@@ -135,10 +135,12 @@ import { validateZyloApiProvider } from "./validation/zylo";
 import { validateDotHooshProvider } from "./validation/dothoosh";
 import { validateInceptionProvider } from "./validation/inception";
 import { validateLlmtrProvider } from "./validation/llmtr";
+import { validateNodeHelixProvider } from "./validation/nodehelix";
 import { validateParetoProvider } from "./validation/pareto";
 import { validateClineProvider } from "./validation/cline";
 import { validateKilocodeProvider } from "./validation/kilocode";
 import { validateCloudgpuProvider } from "./validation/cloudgpu";
+import { validateVoightProvider } from "./validation/voight";
 import { validateAdobeFireflyProvider } from "./validation/adobeFirefly";
 import { validateByteplusProvider } from "./validation/byteplus";
 import {
@@ -420,6 +422,9 @@ async function dispatchProviderValidation({
     inception: validateInceptionProvider,
     dothoosh: validateDotHooshProvider,
     llmtr: validateLlmtrProvider,
+    // NodeHelix serves GET /api/v1/models without authentication (200 for any key), so the
+    // generic OpenAI-like probe would accept bogus keys. Probe the authenticated chat route.
+    nodehelix: validateNodeHelixProvider,
     // Pareto Inference serves GET /v1/models without authentication, so the generic probe
     // would green any key. Its chat route authenticates first (401) and refuses a non-streamed
     // request with 400 streaming_only before holding credits, so the probe is never billed.
@@ -437,6 +442,7 @@ async function dispatchProviderValidation({
     kilocode: validateKilocodeProvider,
     cloudgpu: validateCloudgpuProvider,
     martllm: validateMartllmProvider,
+    voight: validateVoightProvider,
     deepgram: validateDeepgramProvider,
     assemblyai: validateAssemblyAIProvider,
     "rev-ai": validateRevAiProvider,

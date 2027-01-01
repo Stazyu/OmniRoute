@@ -38,6 +38,7 @@ import {
   providerUsesCuratedModelsOnly,
 } from "@/lib/providers/modelListingCapability";
 import { mergeModelsWithCustomPrecedence } from "@/lib/providers/modelMetadataPrecedence";
+import { usesOwnServer } from "@/lib/providers/validation/savedAddress";
 import { addModelsSuffix } from "@/lib/providers/validation/urlHelpers";
 import { getCachedProviderConnectionById } from "@/lib/db/readCache";
 import {
@@ -340,7 +341,8 @@ export async function GET(
     // A connection pointed at another server is not bound by the vendor's shutdown dates.
     const ownBaseUrl = asRecord(connection.providerSpecificData).baseUrl;
     const usesCuratedModelsOnly = providerUsesCuratedModelsOnly(provider);
-    const isDotHoosh = provider === "dothoosh";
+    const hasOwnServer = usesOwnServer(provider, connection.providerSpecificData);
+    const isDotHoosh = provider === "dothoosh" && !hasOwnServer;
     if (provider === "chatgpt") return buildChatGptModelsResponse(connection, excludeHidden);
 
     // Same proxy as the chat calls of this connection (connection → provider → global → direct).
@@ -728,7 +730,7 @@ export async function GET(
       );
     }
 
-    if (provider === "reka") {
+    if (provider === "reka" && !hasOwnServer) {
       // reka has no remote model-discovery endpoint — the local catalog is the
       // intended source, not a degraded fallback (#5460).
       const localCatalog = buildLocalCatalogResponse(undefined, true);
@@ -951,7 +953,9 @@ export async function GET(
     const devinDesktopResponse = await maybeHandleDevinDesktopModelDiscovery(webDiscoveryArgs);
     if (devinDesktopResponse) return devinDesktopResponse;
 
-    const museCodeResponse = await maybeHandleMuseCodeModelDiscovery(webDiscoveryArgs);
+    const museCodeResponse = hasOwnServer
+      ? null
+      : await maybeHandleMuseCodeModelDiscovery(webDiscoveryArgs);
     if (museCodeResponse) return museCodeResponse;
 
     if (provider === "bedrock") {
@@ -1040,6 +1044,7 @@ export async function GET(
     }
 
     if (
+      hasOwnServer ||
       isOpenAICompatibleProvider(provider) ||
       isLocalOpenAIStyleProvider(provider) ||
       isNamedOpenAIStyleProvider(provider)
@@ -1105,6 +1110,9 @@ export async function GET(
         base = base.slice(0, -17);
       } else if (base.endsWith("/completions")) {
         base = base.slice(0, -12);
+      } else if (hasOwnServer && /[^:/]\/(?:chat|responses)$/.test(base)) {
+        // Chat accepts these endings too. A server may itself be named "chat": keep that.
+        base = base.slice(0, base.lastIndexOf("/"));
       }
 
       // Strip trailing /v1 unconditionally so the next step re-adds it exactly once.
@@ -1139,6 +1147,12 @@ export async function GET(
       let models = null;
       let lastErrorStatus = null;
       const token = apiKey || accessToken;
+      const listHeaders = isNamedOpenAIStyleProvider(provider)
+        ? buildNamedOpenAiStyleHeaders(provider, token)
+        : buildOptionalBearerHeaders(token);
+      if (hasOwnServer) {
+        applyConnectionCustomHeaders(listHeaders, connection.providerSpecificData);
+      }
 
       for (const modelsUrl of uniqueEndpoints) {
         try {
@@ -1151,9 +1165,7 @@ export async function GET(
             guard: getProviderValidationGuard(),
             proxyConfig: proxy,
             method: "GET",
-            headers: isNamedOpenAIStyleProvider(provider)
-              ? buildNamedOpenAiStyleHeaders(provider, token)
-              : buildOptionalBearerHeaders(token),
+            headers: listHeaders,
           });
 
           if (response.ok) {
