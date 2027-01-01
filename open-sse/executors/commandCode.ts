@@ -17,7 +17,6 @@ import {
   normalizeContentText,
 } from "./commandCode/vision.ts";
 import { errorResponse } from "../utils/error.ts";
-import { readRefusalText } from "../utils/responseBodyCap.ts";
 import { applyCommandCodeZdrHeader } from "./commandCode/zdr.ts";
 import {
   BaseExecutor,
@@ -25,13 +24,13 @@ import {
   sanitizeReasoningEffortForProvider,
   type ExecuteInput,
 } from "./base.ts";
-import { hasPlanHarnessEvidence } from "../services/planHarnessRefusal.ts";
 import { applyReasoningEffortRecovery } from "./base/reasoningEffortRecovery.ts";
 import { applyFieldDowngradeRecovery } from "./base/fieldDowngradeRecovery.ts";
 import { recordDroppedRequestFields } from "../utils/droppedRequestFields.ts";
 import { peekCommandCodeCliStream } from "./commandCode/cliEmbeddedError.ts";
 import { toClaudeResponse } from "./commandCode/claudeFallbackResponse.ts";
 import { commandCodeSessionId, providerConversationParams } from "./commandCode/sessionId.ts";
+import { executeCommandCodeViaAcp, resolveCommandCodeTransport } from "./commandCode/acpExecutor.ts";
 import { MalformedToolCallArgumentsError } from "../handlers/chatCore/malformedToolCallArguments.ts";
 
 type JsonRecord = Record<string, unknown>;
@@ -49,7 +48,7 @@ export function normalizeCommandCodeApiKey(apiKey: unknown): string {
 }
 
 /**
- * CLI-mimic headers for the /alpha/generate fallback and the API-key probe,
+ * CLI-mimic headers for the /v1/generate fallback and the API-key probe,
  * aligned with the official CLI wire format (`x-cli-environment: production`,
  * `x-cli-surface: cli`), which is unchanged from 1.88.0 to 1.96.2. The chat path sends
  * none of these.
@@ -61,6 +60,7 @@ export function buildCommandCodeCliHeaders(
   return {
     "Content-Type": "application/json",
     Authorization: `Bearer ${normalizeCommandCodeApiKey(apiKey)}`,
+    "User-Agent": "cli",
     "x-command-code-version": COMMAND_CODE_VERSION,
     "x-cli-environment": "production",
     "x-cli-surface": "cli",
@@ -216,7 +216,7 @@ function buildOpenAiBody(model: string, body: unknown, stream: boolean): { body:
   return { body: out };
 }
 
-// ── CLI Body Builder & Converters (/alpha/generate fallback) ─────────────────
+// ── CLI Body Builder & Converters (/v1/generate fallback) ────────────────────
 
 function toolCallArgumentsString(value: unknown): string {
   if (isRecord(value)) return JSON.stringify(value);
@@ -951,17 +951,6 @@ async function createJsonResponse(
 // ── CommandCodeExecutor ──────────────────────────────────────────────────────
 
 /**
- * Whether /alpha/generate can still serve a request the provider endpoint refused. The Go
- * plan is refused there too, as reported in #22914, so its 403 is final; the body is read
- * from a clone because the caller still returns it.
- */
-async function canTryCliEndpoint(upstream: Response, signal?: AbortSignal): Promise<boolean> {
-  if (upstream.status === 404) return true;
-  if (upstream.status !== 403) return false;
-  return !hasPlanHarnessEvidence(await readRefusalText(upstream.clone(), signal));
-}
-
-/**
  * Wraps a non-OK upstream reply as the executor result, keeping its status, status
  * text and headers; an unreadable body falls back to a generic message.
  */
@@ -1014,13 +1003,13 @@ export class CommandCodeExecutor extends BaseExecutor {
 
   buildCliUrl() {
     const baseUrl = (this.config.baseUrl || "https://api.commandcode.ai").replace(/\/$/, "");
-    return `${baseUrl}/alpha/generate`;
+    return `${baseUrl}/v1/generate`;
   }
 
   /**
-   * Fallback path when the flat provider endpoint rejects with 403/404 (e.g. a plan
-   * without Provider API access, or a model only served on the CLI endpoint).
-   * Rebuilds the body in Command Code's CLI shape and posts to /alpha/generate.
+   * Fallback path when the flat provider endpoint rejects with 403/404 (e.g. a Go
+   * plan without Provider API access, or a model only served on the CLI endpoint).
+   * Rebuilds the body in Command Code's CLI shape and posts to /v1/generate.
    */
   private async executeCliFallback(input: {
     model: string;
@@ -1196,20 +1185,17 @@ export class CommandCodeExecutor extends BaseExecutor {
     clientResponseFormat,
   }: ExecuteInput) {
     const apiKey = credentials?.apiKey || credentials?.accessToken;
+    if (resolveCommandCodeTransport(credentials) === "acp") {
+      return executeCommandCodeViaAcp({ model, body, stream, apiKey: apiKey || undefined, signal });
+    }
     if (!apiKey) throw new Error("Command Code API key required");
 
     const abortSignal = signal || undefined;
-    // One wire model id for the whole request: endpoint selection (buildUrl below)
-    // and body translation must agree. The body may carry a payload-rule rewrite
-    // (alias -> real id, #12826) or a provider-prefixed id (`cmd/...`), and
-    // selecting the endpoint from the un-rewritten `model` would send a Claude
-    // body to the chat endpoint (or the reverse).
+    // Resolve one wire model id so endpoint selection and body translation agree (#12826).
     const wireModel = resolveCommandCodeWireModel(body, model);
     const sanitizedBody = sanitizeReasoningEffortForProvider(body, this.provider, wireModel);
     const { body: initialTransformedBody } = buildOpenAiBody(wireModel, sanitizedBody, stream);
-    // Route by body shape: a Responses-shaped body (targetFormat openai-responses)
-    // must hit /provider/v1/responses, where `reasoning: {"effort":"none"}` is
-    // honored; the chat endpoint silently drops it.
+    // Responses-shaped bodies hit /provider/v1/responses so reasoning.effort="none" is honored.
     const url = isResponsesShapedBody(initialTransformedBody)
       ? this.buildResponsesUrl()
       : this.buildUrl(wireModel);
@@ -1250,10 +1236,10 @@ export class CommandCodeExecutor extends BaseExecutor {
       return { response: upstream, url, headers, transformedBody };
     }
 
-    // Fallback: If /provider/v1/chat/completions returns 403 (e.g. a plan without Provider
-    // API access, except the Go plan) or 404, fallback to /alpha/generate (CLI endpoint).
-    if (await canTryCliEndpoint(upstream, abortSignal)) {
-      // /alpha/generate is Chat-shaped, so a Responses request must be projected
+    // Fallback: If /provider/v1/chat/completions returns 403 (e.g. Go plan without Provider
+    // API access) or 404, fallback to /v1/generate (CLI endpoint).
+    if (upstream.status === 403 || upstream.status === 404) {
+      // /v1/generate is Chat-shaped, so a Responses request must be projected
       // onto `messages` first. When it has no faithful CLI form, skip the fallback
       // and surface the upstream error rather than replaying a mangled body.
       const cliShaped = isResponsesShapedBody(sanitizedBody)

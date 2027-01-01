@@ -316,6 +316,7 @@ export interface ModelRowProps {
   contextWindowOverride?: number | null;
   onSaveContextWindowOverride?: (modelId: string, value: number | null) => Promise<void>;
   savingContextOverride?: boolean;
+  supportsVision?: boolean;
   // Manual "Vision capable" override (#23363), same control as compatible rows.
   // Opt-in: without the callback no checkbox renders.
   visionOverride?: boolean | null;
@@ -351,6 +352,7 @@ export default function ModelRow({
   contextWindowOverride,
   onSaveContextWindowOverride,
   savingContextOverride,
+  supportsVision,
   visionOverride,
   onSaveVisionOverride,
   savingVisionOverride,
@@ -430,6 +432,11 @@ export default function ModelRow({
           (the actions drop to their own row) instead of spilling into the next card (#19543). */}
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 pl-6">
         <ModelSourceBadge source={model.source} />
+        {supportsVision === true && (
+          <Badge variant="success" size="sm" className="shrink-0">
+            {t("visionCapableLabel")}
+          </Badge>
+        )}
         {model.liveCatalogMissing && (
           <Badge
             variant="warning"

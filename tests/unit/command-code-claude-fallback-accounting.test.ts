@@ -39,9 +39,10 @@ const finish: CliEvent = {
 const answer: CliEvent[] = [{ type: "text-delta", text: "Hello from the fallback" }, finish];
 
 /** The Messages endpoint refuses, the CLI endpoint answers with `events`. */
+// Fork: the CLI endpoint is `/v1/generate` (upstream uses `/alpha/generate`).
 async function ask(stream: boolean, events: CliEvent[], extra: Record<string, unknown> = {}) {
   globalThis.fetch = async (url) =>
-    new URL(String(url)).pathname === "/alpha/generate"
+    new URL(String(url)).pathname === "/v1/generate"
       ? new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""))
       : Response.json({ error: { message: "upgrade_required" } }, { status: 403 });
   const response = await handleChat(

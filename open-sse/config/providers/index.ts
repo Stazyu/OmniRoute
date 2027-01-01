@@ -253,6 +253,7 @@ import { flexaiProvider } from "./registry/flexai/index.ts";
 import { fastrunProvider } from "./registry/fastrun/index.ts";
 import { flatkeyProvider } from "./registry/flatkey/index.ts";
 import { agyProvider } from "./registry/agy/index.ts";
+import { agyAcpProvider } from "./registry/agy-acp/index.ts";
 import { agnesProvider } from "./registry/agnes/index.ts";
 import { aihordeProvider } from "./registry/aihorde/index.ts";
 import { ainativeProvider } from "./registry/ainative/index.ts";
@@ -605,6 +606,7 @@ export const REGISTRY: Record<string, RegistryEntry> = {
   fastrun: fastrunProvider,
   flatkey: flatkeyProvider,
   agy: agyProvider,
+  "agy-acp": agyAcpProvider,
   agnes: agnesProvider,
   "agnes-cn": agnes_cnProvider,
   aihorde: aihordeProvider,

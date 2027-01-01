@@ -215,14 +215,17 @@ test(`APIKEY_PROVIDERS merges the family files into ${APIKEY_PROVIDER_COUNT} ent
 
 // InfCode (#18820, prov3 train) adds one OAuth provider, "inf-code" (33 → 34).
 // Mistral Vibe (#21601, prov4 train) adds one more, "mistral-vibe" (34 → 35).
-// Hermes Ultra adds one more, "google-ai-ultra-hermes" (35 → 36).
-// megabrain is retired at its operator's request (36 → 35), and so is renderhour (35 → 34).
-test("OAuth catalog includes 34 providers, including both QwenWork editions and Hermes Ultra", () => {
-  assert.equal(Object.keys(P.OAUTH_PROVIDERS).length, 34);
+// agy-acp (#22461) adds one more, "agy-acp" (35 → 36).
+// Hermes Ultra adds one more, "google-ai-ultra-hermes" (36 → 37).
+// megabrain is retired at its operator's request (37 → 36), and so is renderhour (36 → 35).
+test("OAuth catalog includes 35 providers, including both QwenWork editions, agy-acp, and Hermes Ultra", () => {
+  assert.equal(Object.keys(P.OAUTH_PROVIDERS).length, 35);
   assert.ok(P.OAUTH_PROVIDERS["inf-code"], "inf-code must be in the OAuth catalog");
   assert.equal(P.OAUTH_PROVIDERS.qwenwork.alias, "qww");
   assert.equal(P.OAUTH_PROVIDERS["qwenwork-enterprise"].alias, "qwwe");
   assert.equal(P.OAUTH_PROVIDERS["mistral-vibe"].alias, "mvibe");
+  assert.equal(P.OAUTH_PROVIDERS["agy-acp"].alias, "agy-acp");
+  assert.equal(P.OAUTH_PROVIDERS["google-ai-ultra-hermes"].alias, "gau");
 });
 
 test("AI_PROVIDERS Proxy aggregates all sections; lookups resolve", () => {

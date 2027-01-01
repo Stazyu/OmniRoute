@@ -100,8 +100,9 @@ function resolveStoredProviderId(aliasOrId: string): string {
 const CATALOG_SIBLING_IDS: Record<string, string[]> = {
   kimi: ["moonshot"],
   moonshot: ["kimi"],
-  antigravity: ["agy"],
-  agy: ["antigravity"],
+  antigravity: ["agy", "agy-acp"],
+  agy: ["antigravity", "agy-acp"],
+  "agy-acp": ["agy", "antigravity"],
 };
 
 function catalogLookupIds(storedProviderId: string): string[] {
@@ -557,7 +558,11 @@ function appendEffortAliases(
     overrides: Array<{ id?: string }>;
   }
 ): void {
-  if (!freshConnectionIds || (providerId !== "antigravity" && providerId !== "agy")) return;
+  if (
+    !freshConnectionIds ||
+    (providerId !== "antigravity" && providerId !== "agy" && providerId !== "agy-acp")
+  )
+    return;
   // Keep per-account evidence until the alias builder has filtered eligible tiers.
   // The first row for a fixed ID is not necessarily the row that supports API use.
   const fresh = [...connectionIds]
@@ -764,7 +769,9 @@ export async function reconcileProvidersWithActiveSyncedCatalog(
     // a 3.8 tier into back onto a tier id the roster may list instead.
     // Unknown suffixes and unrelated providers stay governed by the live roster.
     const liveModelIds =
-      canonicalProvider === "antigravity" || canonicalProvider === "agy"
+      canonicalProvider === "antigravity" ||
+      canonicalProvider === "agy" ||
+      canonicalProvider === "agy-acp"
         ? Array.from(new Set([...candidateIds, ...candidateIds.map(resolveAntigravityModelId)]))
         : candidateIds;
     const registryModel = getProviderModels(provider).find((model) =>

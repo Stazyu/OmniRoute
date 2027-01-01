@@ -78,11 +78,9 @@ export function PlaygroundStudio() {
     <SegmentedTabs
       value={effectiveTab}
       onChange={(tab) => handleTabChange(tab as StudioTab)}
-      className="h-[calc(100vh-4rem)] gap-0 overflow-hidden md:h-full"
+      className="min-h-full gap-0 pb-6"
     >
-      {/* From md up the dashboard shell already reserves the header, breadcrumbs and padding, so
-          the studio fills what is left instead of subtracting a guessed header height from 100vh
-          (#22621). Below md the stacked config pane needs the extra height, so the old sizing stays. */}
+      {/* Compact page header above the studio; all tabs flow naturally inside the outer shell. */}
       <PageHeader
         compact
         className="shrink-0 pb-4"
@@ -103,21 +101,21 @@ export function PlaygroundStudio() {
 
       {/* Main content area: tab content + config pane */}
       {/* Below md the pane stacks under the tab content (#18071): a side column at 390 px
-          left the chat ~100 px wide. Stacked, the tab content keeps a 10rem minimum and
-          scrolls itself; from md up the column clips and every tab owns its own scroll. */}
-      <div className="flex flex-1 flex-col overflow-hidden md:flex-row">
+          left the chat ~100 px wide. All tabs and Config stretch to natural height and scroll
+          via the outer dashboard shell without inner scrollbars. */}
+      <div className="flex flex-1 flex-col md:flex-row">
         {/* Tab content */}
-        <div className="min-h-40 flex-1 overflow-y-auto md:min-h-0 md:overflow-hidden">
-          <SegmentedPanel value="chat" className="h-full">
+        <div className="flex min-w-0 flex-1 flex-col">
+          <SegmentedPanel value="chat" className="flex flex-1 flex-col">
             <ChatTab configState={configState} onMetricsUpdate={handleMetricsUpdate} />
           </SegmentedPanel>
-          <SegmentedPanel value="compare" className="h-full">
+          <SegmentedPanel value="compare" className="flex flex-1 flex-col">
             <CompareTab configState={configState} />
           </SegmentedPanel>
-          <SegmentedPanel value="api" className="h-full">
+          <SegmentedPanel value="api">
             <ApiTab configState={configState} />
           </SegmentedPanel>
-          <SegmentedPanel value="build" className="h-full">
+          <SegmentedPanel value="build" className="flex flex-1 flex-col">
             <BuildTab configState={configState} />
           </SegmentedPanel>
         </div>

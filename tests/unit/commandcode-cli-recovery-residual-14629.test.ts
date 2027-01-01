@@ -45,7 +45,7 @@ type FetchCall = { url: string; body: JsonRecord; headers: Headers; signal: Abor
 type Reply = { path: string; status: number; body: string; contentType?: string };
 const ORIGIN = "https://api.commandcode.ai";
 const CHAT_PATH = "/provider/v1/chat/completions";
-const CLI_PATH = "/alpha/generate";
+const CLI_PATH = "/v1/generate";
 const MODEL = "command-code/meituan/LongCat-2.0";
 const ENUM_ERROR = JSON.stringify({
   error: {
@@ -121,7 +121,7 @@ test.after(() => {
 
 test("#14629 control: public execute wraps a successful CLI fallback after primary403", async (t) => {
   const calls = installTransport(t, [
-    { path: CHAT_PATH, status: 403, body: '{"error":"upgrade_required"}' },
+    { path: CHAT_PATH, status: 403, body: '{"error":"go_plan"}' },
     { path: CLI_PATH, status: 200, body: CLI_SUCCESS },
   ]);
   const result = await new CommandCodeExecutor().execute({
@@ -139,7 +139,7 @@ test("#14629 control: public execute wraps a successful CLI fallback after prima
 
 test("#14629 CLI400 enum retries params inside the original envelope and reports the sent body", async (t) => {
   const calls = installTransport(t, [
-    { path: CHAT_PATH, status: 403, body: '{"error":"upgrade_required"}' },
+    { path: CHAT_PATH, status: 403, body: '{"error":"go_plan"}' },
     { path: CLI_PATH, status: 400, body: ENUM_ERROR },
     { path: CLI_PATH, status: 200, body: CLI_SUCCESS },
   ]);
@@ -204,7 +204,7 @@ for (const status of [400, 422, 401, 429, 503]) {
 
 test("#14629 CLI repeated enum rejection is bounded to one retry", async (t) => {
   const calls = installTransport(t, [
-    { path: CHAT_PATH, status: 404, body: "missing provider model" },
+    { path: CHAT_PATH, status: 403, body: "forbidden" },
     { path: CLI_PATH, status: 400, body: ENUM_ERROR },
     { path: CLI_PATH, status: 400, body: ENUM_ERROR },
   ]);

@@ -533,6 +533,18 @@ export function validateProviderSpecificData(
     });
   }
 
+  if (
+    data.transport !== undefined &&
+    data.transport !== null &&
+    (typeof data.transport !== "string" || !["http", "acp"].includes(data.transport.trim().toLowerCase()))
+  ) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: "providerSpecificData.transport must be http or acp",
+      path: ["transport"],
+    });
+  }
+
   if (data.noLog !== undefined && typeof data.noLog !== "boolean") {
     ctx.addIssue({
       code: z.ZodIssueCode.custom,

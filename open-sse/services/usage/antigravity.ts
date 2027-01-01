@@ -137,7 +137,7 @@ const ANTIGRAVITY_LOCAL_USAGE_TOKENS_PER_UNIT = 1000;
 // with the provider-limits cache sanitizer. (#3821-review LEDGER-5)
 
 function getAntigravityLocalUsageUnits(
-  provider: "antigravity" | "agy",
+  provider: "antigravity" | "agy" | "agy-acp",
   connectionId: string | undefined,
   modelId: string,
   resetAt: string | null
@@ -180,7 +180,7 @@ function getAntigravityLocalUsageUnits(
 
 function applyLocalUsageFallback(
   quota: UsageQuota,
-  provider: "antigravity" | "agy",
+  provider: "antigravity" | "agy" | "agy-acp",
   connectionId: string | undefined,
   modelId: string
 ): UsageQuota {
@@ -684,7 +684,7 @@ function synthesizeMissingQuotaGroups(
 }
 
 export async function getAntigravityUsage(
-  provider: "antigravity" | "agy",
+  provider: "antigravity" | "agy" | "agy-acp",
   accessToken?: string,
   providerSpecificData?: JsonRecord,
   connectionProjectId?: string,

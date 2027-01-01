@@ -736,6 +736,13 @@ export default function ProviderModelsSection({
       onTestModel={onTestModel}
       testStatus={modelTestStatus[model.id] || null}
       testingModel={testingModelId === model.id}
+      supportsVision={
+        catalogVisionOverrides[model.id] ??
+        Boolean(
+          modelMeta.customModels.find((row) => row.id === model.id)?.supportsVision ??
+          syncedAvailableModels.find((row) => row.id === model.id)?.supportsVision
+        )
+      }
       contextWindowOverride={contextOverrides[model.id] ?? null}
       onSaveContextWindowOverride={saveContextWindowOverride}
       savingContextOverride={savingContextModelId === model.id}

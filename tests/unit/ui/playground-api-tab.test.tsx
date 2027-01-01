@@ -29,9 +29,18 @@ vi.mock("next/dynamic", () => ({
 }));
 
 vi.mock("@/shared/components/MonacoEditor", () => ({
-  default: ({ value, onChange }: { value?: string; onChange?: (v: string) => void }) => (
+  default: ({
+    value,
+    onChange,
+    height,
+  }: {
+    value?: string;
+    onChange?: (v: string) => void;
+    height?: string;
+  }) => (
     <textarea
       data-testid="monaco-editor"
+      data-height={height}
       value={value}
       onChange={(e) => onChange?.(e.target.value)}
     />
@@ -525,5 +534,24 @@ describe("ApiTab", () => {
     // The info banner has "title" key text
     expect(el.textContent).toContain("title");
     expect(el.textContent).toContain("description");
+  });
+
+  // Supplemented by the constrained-viewport browser regression in
+  // tests/e2e/playground-studio.spec.ts, which scrolls the outer container to the bottom and
+  // verifies bottom controls and 400px editors are reachable.
+  it("lets the root flow without an inner scrollbar while keeping 400px editors", async () => {
+    const el = renderApiTab();
+    await waitFor(() => el.querySelectorAll("[data-testid='monaco-editor']").length >= 2);
+    const rootClasses = (el.firstElementChild?.className ?? "").split(/\s+/);
+    expect(rootClasses).toContain("space-y-5");
+    expect(rootClasses).toContain("p-4");
+    expect(rootClasses).not.toContain("h-full");
+    expect(rootClasses).not.toContain("overflow-y-auto");
+
+    const editors = Array.from(el.querySelectorAll("[data-testid='monaco-editor']"));
+    expect(editors.length).toBeGreaterThanOrEqual(2);
+    for (const editor of editors) {
+      expect(editor.getAttribute("data-height")).toBe("400px");
+    }
   });
 });

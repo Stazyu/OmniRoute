@@ -12,6 +12,7 @@
  */
 
 import { isTerminalConnectionStatus } from "@/lib/providerAvailability";
+import { resolveCommandCodeTransport } from "@omniroute/open-sse/services/commandCodeTransport.ts";
 import { buildGeminiEnvCredentials } from "@/lib/providers/gemini";
 import { buildJinaEnvCredentials } from "@/lib/providers/jina";
 import {
@@ -46,6 +47,7 @@ export interface InferenceEnvCredentials {
   authType: "apikey";
   defaultModel: null;
   rateLimitMaxConcurrent: null;
+  providerSpecificData?: Record<string, unknown>;
 }
 
 interface ProviderRef {
@@ -178,6 +180,27 @@ function fromDedicatedCredentials(
   };
 }
 
+function buildCommandCodeAcpEnvCredentials(
+  providerId: string,
+  options: InferenceEnvCredentialOptions
+): InferenceEnvCredentials | null {
+  if (providerId !== "command-code") return null;
+  if (resolveCommandCodeTransport(null) !== "acp") return null;
+  const connectionId = "env:COMMAND_CODE_CLI_TRANSPORT";
+  if (!envConnectionAllowed(connectionId, options)) return null;
+  return {
+    apiKey: "",
+    accessToken: null,
+    connectionId,
+    id: connectionId,
+    provider: "command-code",
+    authType: "apikey",
+    defaultModel: null,
+    rateLimitMaxConcurrent: null,
+    providerSpecificData: { transport: "acp" },
+  };
+}
+
 /**
  * Resolve a headless key for one provider. Jina and Gemini keep their
  * dedicated names (`JINA_API_KEY`, `GOOGLE_API_KEY`) and stable connection ids.
@@ -187,6 +210,9 @@ export function buildInferenceEnvCredentials(
   options: InferenceEnvCredentialOptions = {}
 ): InferenceEnvCredentials | null {
   const resolvedId = resolveProviderId(providerId);
+  const commandCodeAcp = buildCommandCodeAcpEnvCredentials(resolvedId, options);
+  if (commandCodeAcp) return commandCodeAcp;
+
   const dedicated = fromDedicatedCredentials(
     buildJinaEnvCredentials(resolvedId, options) ?? buildGeminiEnvCredentials(resolvedId, options)
   );
@@ -221,7 +247,11 @@ function hasProviderKey(keys: ReadonlySet<string>, provider: ApiKeyProviderRef):
   return typeof provider.alias === "string" && keys.has(provider.alias);
 }
 
-function envCatalogStub(providerId: string, connectionId: string) {
+function envCatalogStub(
+  providerId: string,
+  connectionId: string,
+  providerSpecificData: Record<string, unknown> = {}
+) {
   return {
     id: connectionId,
     provider: providerId,
@@ -230,7 +260,7 @@ function envCatalogStub(providerId: string, connectionId: string) {
     apiKey: null,
     accessToken: null,
     refreshToken: null,
-    providerSpecificData: {},
+    providerSpecificData,
     testStatus: "active",
     rateLimitedUntil: null,
     email: null,
@@ -281,7 +311,9 @@ export function withEnvApiKeyCatalogConnections<T extends ProviderRef>(
     if (hasProviderKey(blocked, provider)) continue;
     const credentials = buildInferenceEnvCredentials(provider.id);
     if (!credentials) continue;
-    stubs.push(envCatalogStub(provider.id, credentials.connectionId));
+    stubs.push(
+      envCatalogStub(provider.id, credentials.connectionId, credentials.providerSpecificData)
+    );
   }
   if (stubs.length === 0) return [...connections];
   return [...connections, ...stubs];

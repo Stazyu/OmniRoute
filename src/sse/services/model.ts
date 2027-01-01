@@ -40,6 +40,8 @@ import {
 } from "@omniroute/open-sse/services/model.ts";
 import { getLearnedReasoningEffortForModel } from "@omniroute/open-sse/services/learnedReasoningEffortCaps.ts";
 import { REGISTRY } from "@omniroute/open-sse/config/providerRegistry.ts";
+import { agyEffortBase, getAgyEffortSelector } from "@omniroute/open-sse/config/agyModels.ts";
+import { getRegisteredProviderEffortBaseModelId } from "@omniroute/open-sse/utils/registeredEffortVariants.ts";
 import { splitGpt62ReasoningSelector } from "@omniroute/open-sse/config/gpt62Models.ts";
 import {
   ANTIGRAVITY_MODEL_ALIASES,
@@ -235,7 +237,8 @@ function registryFoldDespiteLiveCatalog(
 function findRegistryModel(providerId: string, modelId: string): any {
   const registryModels = REGISTRY[providerId]?.models;
   return Array.isArray(registryModels)
-    ? registryModels.find((candidate) => candidate?.id === modelId)
+    ? (registryModels.find((candidate) => candidate?.id === modelId) ??
+        getAgyEffortSelector(providerId, modelId))
     : undefined;
 }
 
@@ -576,7 +579,9 @@ function resolveRuntimeCatalogModel(
       authoritative: liveCatalog.authoritative,
       catalogContains: (id) => findCatalogRow(id) !== undefined,
       customMatch: Boolean(customMatch),
-      syncedMatch: Boolean(syncedMatch),
+      syncedMatch:
+        Boolean(syncedMatch) ||
+        hasLiveEffortMatch(providerId, modelId, resolvedModelId, syncedModels),
       supportedInApi: syncedMatch?.supportedInApi === true,
       catalogSupportsInApi: (id) => findCatalogRow(id)?.supportedInApi === true,
       disableThinkingLevelVariants: isDisableThinkingLevelVariantsEnabled,
@@ -591,15 +596,49 @@ function resolveRuntimeCatalogModel(
   return { resolvedModelId, effort, customMatch, syncedMatch, available };
 }
 
+function hasLiveEffortMatch(
+  providerId: string,
+  requestedId: string,
+  resolvedId: string,
+  models: SyncedAvailableModel[]
+): boolean {
+  const base =
+    getRegisteredProviderEffortBaseModelId(providerId, requestedId) ??
+    agyEffortBase(providerId, requestedId);
+  if (base && models.some((model) => model.id === base)) return true;
+  // The CLI lists per-effort variants while callers may supply effort separately.
+  if (!getAgyEffortSelector(providerId, resolvedId)) return false;
+  return models.some((model) => agyEffortBase(providerId, model.id) === resolvedId);
+}
+
+function describeCatalogMiss(
+  providerId: string,
+  registered: boolean,
+  models: SyncedAvailableModel[]
+): string {
+  const offeredIds = models
+    .map((model) => model.id)
+    .filter(Boolean)
+    .slice(0, 10);
+  const offered = offeredIds.length > 0 ? offeredIds.join(", ") : "no chat models";
+  if (registered) {
+    return `The account does not list this ${providerId} model. A paid-plan restriction may apply. The account offers: ${offered}.`;
+  }
+  return `The account's live catalog only offers: ${offered}.`;
+}
+
+interface ModelLookup {
+  modelId: string;
+  metadata: RuntimeModelMeta;
+  available: boolean;
+  unavailableReason?: string;
+}
+
 async function lookupModelMeta(
   providerId: string,
   modelId: string,
   originalModelId?: string
-): Promise<{
-  modelId: string;
-  metadata: RuntimeModelMeta;
-  available: boolean;
-}> {
+): Promise<ModelLookup> {
   try {
     const [customModels, liveCatalog, compatOverrides] = await Promise.all([
       getCustomModels(providerId),
@@ -644,7 +683,11 @@ async function lookupModelMeta(
     if (effort) metadata.resolvedThinkingEffort = effort;
     applyInferredTargetFormat(metadata, syncedMatch, registryMatch, providerId, resolvedModelId);
 
-    return { modelId: resolvedModelId, metadata, available };
+    const unavailableReason =
+      available || !liveCatalog.authoritative
+        ? undefined
+        : describeCatalogMiss(providerId, Boolean(registryMatch), liveCatalog.models);
+    return { modelId: resolvedModelId, metadata, available, unavailableReason };
   } catch {
     return {
       modelId,
@@ -691,7 +734,7 @@ export async function getModelInfo(modelStr) {
 
     const providerId = String(info.provider);
     const requestedModelId = String(info.model);
-    const { modelId, metadata, available } = await lookupModelMeta(
+    const { modelId, metadata, available, unavailableReason } = await lookupModelMeta(
       providerId,
       requestedModelId,
       modelStr
@@ -703,7 +746,7 @@ export async function getModelInfo(modelStr) {
         model: requestedModelId,
         extendedContext: info.extendedContext,
         errorType: "model_not_found",
-        errorMessage: `Model '${requestedModelId}' is not available in the active live catalog for provider '${providerId}'.`,
+        errorMessage: `Model '${requestedModelId}' is not available in the active live catalog for provider '${providerId}'.${unavailableReason ? ` ${unavailableReason}` : ""}`,
       };
     }
 

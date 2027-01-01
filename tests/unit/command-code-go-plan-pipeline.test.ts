@@ -1,6 +1,7 @@
 // How many requests leave for Command Code when it refuses the Go plan, through the whole chat
-// pipeline: a direct chat, a combo and the key test that the scheduler also runs. The refusal
-// is one request, and the connection then stays paused and out of combos.
+// pipeline: a direct chat, a combo and the key test that the scheduler also runs. This fork
+// retries on the CLI endpoint (/v1/generate); when it refuses the plan too, the connection
+// stays paused and out of combos.
 import test from "node:test";
 import assert from "node:assert/strict";
 
@@ -14,12 +15,13 @@ const { testSingleConnection } = await import("../../src/app/api/providers/[id]/
 
 const MODEL = "command-code/deepseek/deepseek-v4-flash";
 const PROVIDER_ENDPOINT = "/provider/v1/chat/completions";
+const CLI_ENDPOINT = "/v1/generate";
 const HOUR_MS = 60 * 60 * 1000;
 
 // What each endpoint answers to a Go plan key.
 const REFUSALS: Record<string, string> = {
   [PROVIDER_ENDPOINT]: "Your Go plan doesn't include API access. Upgrade to Provider or higher.",
-  "/alpha/generate":
+  [CLI_ENDPOINT]:
     "This method is not allowed. The $1 Go plan can only be used in the Command Code harness: the Command Code CLI, the desktop app and the VS Code extension.",
 };
 
@@ -65,13 +67,13 @@ async function pauseLeftMs(id: string): Promise<number> {
   return Number(row.rateLimitedUntil ?? 0) - Date.now();
 }
 
-test("a direct chat sends one request, and the key test keeps the pause it started", async () => {
+test("a direct chat tries both endpoints, and the key test keeps the pause it started", async () => {
   const account = await seedConnection("command-code", { name: "go", apiKey: "cc_go" });
 
   const first = await ask(MODEL, "first question");
   assert.equal(first.status, 403);
   assert.match(await first.text(), /Go plan/);
-  assert.deepEqual(takeSent(), [PROVIDER_ENDPOINT]);
+  assert.deepEqual(takeSent(), [PROVIDER_ENDPOINT, CLI_ENDPOINT]);
   assert.ok((await pauseLeftMs(account.id)) > 23 * HOUR_MS);
 
   await ask(MODEL, "second question");
@@ -80,7 +82,7 @@ test("a direct chat sends one request, and the key test keeps the pause it start
   const keyTest = await testSingleConnection(account.id);
   assert.equal(keyTest.valid, false);
   assert.equal(keyTest.diagnosis?.type, "plan_not_accepted");
-  assert.deepEqual(takeSent(), [PROVIDER_ENDPOINT]);
+  assert.deepEqual(takeSent(), [PROVIDER_ENDPOINT, CLI_ENDPOINT]);
   assert.ok((await pauseLeftMs(account.id)) > 23 * HOUR_MS, "the key test keeps the pause");
 
   await ask(MODEL, "third question");
@@ -100,7 +102,7 @@ test("a key test that passes after a plan change ends the pause", async () => {
   assert.deepEqual(takeSent(), [PROVIDER_ENDPOINT]);
 });
 
-test("a combo sends one request and serves the next questions from its other target", async () => {
+test("a combo tries both endpoints once and serves the next questions from its other target", async () => {
   await seedConnection("command-code", { name: "go", apiKey: "cc_go" });
   await seedConnection("openai", { name: "openai", apiKey: "sk-test" });
   await combosDb.createCombo({
@@ -111,7 +113,7 @@ test("a combo sends one request and serves the next questions from its other tar
   });
 
   assert.equal((await ask("go-first", "first question")).status, 200);
-  assert.deepEqual(takeSent(), [PROVIDER_ENDPOINT]);
+  assert.deepEqual(takeSent(), [PROVIDER_ENDPOINT, CLI_ENDPOINT]);
 
   assert.equal((await ask("go-first", "second question")).status, 200);
   assert.deepEqual(takeSent(), []);

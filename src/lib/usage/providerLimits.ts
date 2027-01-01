@@ -72,6 +72,10 @@ import { getCredentialRefreshExecutor } from "@omniroute/open-sse/executors/cred
 import { getUsageForProvider } from "@omniroute/open-sse/services/usage.ts";
 import { getCodexAppServerUsageAccountKey } from "@omniroute/open-sse/services/usage/codexAppServer.ts";
 import {
+  hasUsableAgyAccountHome,
+  isAgyAcpConnection,
+} from "@omniroute/open-sse/services/agyTransport.ts";
+import {
   fetchAndSeedClaudeResetCreditUsage,
   withClaudeResetCreditCount,
 } from "@omniroute/open-sse/services/claudeResetCreditCount.ts";
@@ -243,7 +247,8 @@ export function notifyProviderUsageRecorded(
   provider: string | null | undefined,
   connectionId: string | null | undefined
 ): void {
-  if ((provider !== "antigravity" && provider !== "agy") || !connectionId) return;
+  if ((provider !== "antigravity" && provider !== "agy" && provider !== "agy-acp") || !connectionId)
+    return;
   scheduleProviderLimitsPostUsageRefresh(connectionId);
 }
 
@@ -259,11 +264,14 @@ function hasRetrieveUserQuotaSource(
   provider: string,
   cache: ProviderLimitsCacheEntry | undefined
 ): boolean {
-  if (provider !== "antigravity" && provider !== "agy") return true;
+  if (provider !== "antigravity" && provider !== "agy" && provider !== "agy-acp") return true;
   if (!cache?.quotas) return false;
   return Object.values(cache.quotas).some((quota) => {
     if (!isRecord(quota)) return false;
-    return quota.quotaSource === "retrieveUserQuota";
+    // `agyUsage` is the ACP transport's source: the CLI's own reading of the
+    // same buckets, which is as authoritative as `retrieveUserQuota` and has to
+    // satisfy this gate or every ACP poll would be forced to re-read.
+    return quota.quotaSource === "retrieveUserQuota" || quota.quotaSource === "agyUsage";
   });
 }
 
@@ -272,7 +280,12 @@ function sanitizeProviderLimitsCacheForConnection(
   entry: ProviderLimitsCacheEntry | null
 ): ProviderLimitsCacheEntry | null {
   if (!connection || !entry || !entry.quotas) return entry;
-  if (connection.provider !== "antigravity" && connection.provider !== "agy") return entry;
+  if (
+    connection.provider !== "antigravity" &&
+    connection.provider !== "agy" &&
+    connection.provider !== "agy-acp"
+  )
+    return entry;
 
   const sanitizedQuotas = normalizeUsageQuotasForProvider(
     connection.provider,
@@ -287,7 +300,12 @@ function shouldRefreshProviderLimitsCache(
   cache: ProviderLimitsCacheEntry | undefined
 ): boolean {
   if (!cache?.quotas) return true;
-  if (connection.provider !== "antigravity" && connection.provider !== "agy") return false;
+  if (
+    connection.provider !== "antigravity" &&
+    connection.provider !== "agy" &&
+    connection.provider !== "agy-acp"
+  )
+    return false;
 
   return (
     !hasRetrieveUserQuotaSource(connection.provider, cache) ||
@@ -305,6 +323,9 @@ function shouldRefreshProviderLimitsCache(
 export function isSupportedUsageConnection(connection: ProviderConnectionLike | null): boolean {
   if (!connection?.provider) return false;
 
+  if (connection.provider === "agy-acp") {
+    return connection.authType === "none" && supportsProviderQuota(connection.provider, connection);
+  }
   if (connection.authType === "oauth") {
     return supportsProviderQuota(connection.provider, connection);
   }
@@ -1145,6 +1166,7 @@ async function fetchLiveProviderLimitsWithOptions(
     bypassQuotaCache?: boolean;
     allowRotatingRefresh?: boolean;
     includeResetCredits?: boolean;
+    allowAgyCli?: boolean;
     includeWeeklySummary?: boolean;
     readStartedAt?: string;
   } = {}
@@ -1165,6 +1187,38 @@ async function fetchLiveProviderLimitsWithOptions(
 
   if (!isSupportedUsageConnection(connection)) {
     throw withStatus(new Error(usageUnavailableMessage(connection)), 400);
+  }
+
+  // The ACP transport owns no token: the agy CLI is signed in itself, so there
+  // is nothing to refresh, no proxy of ours to apply and no Google endpoint to
+  // call. Reading through the CLI is the whole point of the transport, and a
+  // token refresh here would spend exactly the credential an operator moved
+  // away from (see open-sse/services/agyTransport.ts).
+  if (isAgyAcpConnection(connection)) {
+    if (!options.allowAgyCli) {
+      throw withStatus(new Error("Antigravity CLI quota refresh requires a local request"), 403);
+    }
+    if (!hasUsableAgyAccountHome(connection)) {
+      throw withStatus(new Error("This Antigravity connection has no valid account home"), 400);
+    }
+    const usage = sanitizeUsageQuotasForProvider(
+      connection.provider,
+      (await getUsageForProvider(connection as unknown as JsonRecord, {
+        ...options,
+        includePlan: true,
+      })) as JsonRecord
+    );
+    if (isRecord(usage.quotas)) {
+      setQuotaCache(
+        connectionId,
+        connection.provider,
+        usage.quotas,
+        isRecord(usage.modelQuotas) ? usage.modelQuotas : {},
+        { complete: isCompleteUsageReading(usage) }
+      );
+    }
+    connection = await maybeClearRecoveredQuotaState(connection, usage);
+    return { connection, usage };
   }
 
   if (isCodexAppServerQuotaConnection(connection)) {
@@ -1436,6 +1490,7 @@ async function persistLiveProviderLimits(
       forceRefresh: source === "manual",
       allowRotatingRefresh: opts.allowRotatingRefresh,
       includeResetCredits: opts.includeResetCredits,
+      allowAgyCli: opts.allowAgyCli,
       includeWeeklySummary: opts.includeWeeklySummary,
       readStartedAt,
     });
@@ -1455,7 +1510,11 @@ async function persistLiveProviderLimits(
   });
 }
 
-async function fetchUsageCacheForSync(connection: ProviderConnectionLike, source: SyncSource) {
+async function fetchUsageCacheForSync(
+  connection: ProviderConnectionLike,
+  source: SyncSource,
+  allowAgyCli: boolean
+) {
   if (connection.provider === "codex") {
     const { cache } = await fetchAndPersistProviderLimits(connection.id, source);
     return {
@@ -1472,6 +1531,7 @@ async function fetchUsageCacheForSync(connection: ProviderConnectionLike, source
   const { usage, codexFence, appServerBinding, appServerAccountKey } =
     await fetchLiveProviderLimitsWithOptions(connection.id, {
       forceRefresh,
+      allowAgyCli,
       includeWeeklySummary: source === "manual",
     });
   const nextCache = toProviderLimitsCacheEntry(
@@ -1514,6 +1574,7 @@ export async function syncAllProviderLimits(
   options: {
     source?: SyncSource;
     concurrency?: number;
+    allowAgyCli?: boolean;
     connectionIds?: string[];
   } = {}
 ): Promise<{
@@ -1528,6 +1589,7 @@ export async function syncAllProviderLimits(
     concurrency = getProviderLimitsConcurrency(),
     connectionIds,
   } = options;
+  const allowAgyCli = options.allowAgyCli ?? source === "scheduled";
   // The scheduled sweep leaves banned accounts alone: each poll of a banned org adds one
   // more upstream rejection. Manual syncs and per-card reads still poll them live; a usage
   // read never lifts the ban itself (maybeClearRecoveredQuotaState keeps terminal statuses).
@@ -1535,7 +1597,12 @@ export async function syncAllProviderLimits(
   const connections = filterConnectionsById(
     await getActiveSupportedUsageConnections(),
     connectionIds
-  ).filter((c) => !(skipBanned && c.testStatus === "banned") && !skipsIdleSweep(c, source));
+  ).filter(
+    (c) =>
+      (allowAgyCli || !isAgyAcpConnection(c)) &&
+      !(skipBanned && c.testStatus === "banned") &&
+      !skipsIdleSweep(c, source)
+  );
   const cacheEntries: PendingLimitsCacheEntry[] = [];
   const caches: Record<string, ProviderLimitsCacheEntry> = {};
   const errors: Record<string, string> = {};
@@ -1563,7 +1630,7 @@ export async function syncAllProviderLimits(
   };
 
   const fetchOne = (connection: ProviderConnectionLike) =>
-    fetchUsageCacheForSync(connection, source);
+    fetchUsageCacheForSync(connection, source, allowAgyCli);
 
   // OAuth connections are processed STRICTLY SEQUENTIALLY (chunk size 1) with a
   // spacing gap so a single host never bursts simultaneous usage/refresh

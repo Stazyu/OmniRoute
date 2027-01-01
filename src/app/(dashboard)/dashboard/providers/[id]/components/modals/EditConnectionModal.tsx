@@ -315,7 +315,8 @@ export default function EditConnectionModal({
   const isOpenAICompatibleChatConnection =
     isOpenAICompatibleProvider(provider) && !isResponsesConnection;
   const isClaude = provider === "claude";
-  const isAntigravityFamily = provider === "antigravity" || provider === "agy";
+  const isAntigravityFamily =
+    provider === "antigravity" || provider === "agy" || provider === "agy-acp";
   const localProviderMetadata = getLocalProviderMetadata(provider);
   const isLocalSelfHostedProvider = !!localProviderMetadata;
   const isGooglePse = provider === "google-pse-search";

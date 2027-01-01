@@ -12,6 +12,8 @@ import {
   applyCommandCodeZdrHeader,
   isCommandCodeZdrEnabled,
 } from "@omniroute/open-sse/executors/commandCode/zdr.ts";
+import { probeCommandCodeAcpHealth } from "@omniroute/open-sse/services/commandCodeAcpClient.ts";
+import { isCommandCodeAcpConnection } from "@omniroute/open-sse/services/commandCodeTransport.ts";
 import {
   detectReasoningControl,
   getReasoningControlEndpointFingerprint,
@@ -216,14 +218,46 @@ function explainGoPlanRefusal(text: string): string | null {
   return hasPlanHarnessEvidence(text) ? COMMAND_CODE_GO_PLAN_MESSAGE : null;
 }
 
-export async function validateCommandCodeProvider({ apiKey, providerSpecificData = {} }: any) {
+export async function validateCommandCodeProvider({
+  apiKey,
+  providerSpecificData = {},
+  allowLocalSpawn = true,
+}: {
+  apiKey?: string;
+  providerSpecificData?: Record<string, unknown> | null;
+  allowLocalSpawn?: boolean;
+}) {
+  if (isCommandCodeAcpConnection({ provider: "command-code", providerSpecificData })) {
+    if (allowLocalSpawn === false) {
+      return {
+        valid: false,
+        error: "Command Code ACP validation requires a local caller.",
+      };
+    }
+    const probe = await probeCommandCodeAcpHealth({
+      apiKey: typeof apiKey === "string" ? apiKey : undefined,
+    });
+    return probe.valid
+      ? { valid: true, error: null, method: "command_code_acp" }
+      : {
+          valid: false,
+          error:
+            probe.error ||
+            "Command Code CLI (cmdc) ACP probe failed. Ensure `cmdc` is installed and signed in.",
+        };
+  }
+
   const cleanKey = normalizeCommandCodeApiKey(apiKey);
   const entry = getRegistryEntry("command-code");
   const baseUrl = normalizeBaseUrl(entry?.baseUrl || "https://api.commandcode.ai");
   const chatPath = entry?.chatPath || "/provider/v1/chat/completions";
   const url = `${baseUrl}${chatPath.startsWith("/") ? chatPath : `/${chatPath}`}`;
+  const customValidationModel =
+    typeof providerSpecificData?.validationModelId === "string"
+      ? providerSpecificData.validationModelId
+      : "";
   const validationModelId =
-    providerSpecificData?.validationModelId ||
+    customValidationModel ||
     entry?.models?.find((model) => model.id === "deepseek/deepseek-v4-flash")?.id ||
     "deepseek/deepseek-v4-flash";
 
@@ -245,23 +279,37 @@ export async function validateCommandCodeProvider({ apiKey, providerSpecificData
     explainForbidden: explainGoPlanRefusal,
   });
 
-  // The Go plan is refused on /alpha/generate too, so its refusal is final.
-  if (result.valid || result.error === COMMAND_CODE_GO_PLAN_MESSAGE) {
+  // A Go plan refusal is not final here: /v1/generate serves Go plan keys, so a
+  // refused direct probe still gets the CLI-endpoint attempt below.
+  if (result.valid) {
     return result;
   }
 
-  // Fallback: other plans without Provider API access receive 403 on
-  // /provider/v1/chat/completions. Fallback to probing /alpha/generate.
+  // Fallback: Accounts on the Go plan receive 403 on /provider/v1/chat/completions
+  // because API access is restricted to Provider tier. Fallback to probing /v1/generate.
   try {
-    const alphaUrl = `${baseUrl}/alpha/generate`;
-    const alphaHeaders = buildCommandCodeCliHeaders(cleanKey, randomUUID());
-    applyCustomUserAgent(alphaHeaders, providerSpecificData);
-    applyCommandCodeZdrHeader(alphaHeaders, providerSpecificData);
+    const generateUrl = `${baseUrl}/v1/generate`;
+    const generateHeaders = buildCommandCodeCliHeaders(cleanKey, randomUUID());
+    applyCustomUserAgent(generateHeaders, providerSpecificData);
+    applyCommandCodeZdrHeader(generateHeaders, providerSpecificData);
 
-    const alphaBody = {
-      config: { environment: "external" },
-      permissionMode: "standard",
+    const generateBody = {
+      config: {
+        workingDir: "/workspace",
+        date: new Date().toISOString().slice(0, 10),
+        environment: "external",
+        structure: [],
+        isGitRepo: false,
+        currentBranch: "",
+        mainBranch: "",
+        gitStatus: "",
+        recentCommits: [],
+      },
+      memory: "",
+      taste: "",
       skills: "",
+      permissionMode: "standard",
+      threadId: randomUUID(),
       params: {
         model: validationModelId,
         stream: true,
@@ -270,30 +318,30 @@ export async function validateCommandCodeProvider({ apiKey, providerSpecificData
       },
     };
 
-    const alphaRes = await validationWrite(alphaUrl, {
+    const generateRes = await validationWrite(generateUrl, {
       method: "POST",
-      headers: alphaHeaders,
-      body: JSON.stringify(alphaBody),
+      headers: generateHeaders,
+      body: JSON.stringify(generateBody),
     });
 
-    if (alphaRes.ok) {
-      return { valid: true, error: null, method: "command_code_alpha" };
+    if (generateRes.ok) {
+      return { valid: true, error: null, method: "command_code_generate" };
     }
 
-    if (alphaRes.status === 401 || alphaRes.status === 403) {
-      const refusalText = await readRefusalText(alphaRes);
+    if (generateRes.status === 401 || generateRes.status === 403) {
+      const refusalText = await readRefusalText(generateRes);
       return { valid: false, error: explainGoPlanRefusal(refusalText) ?? "Invalid API key" };
     }
 
     // 400 (e.g. insufficient credits), 422, 429 indicates key is authentic and recognized
-    if (alphaRes.status === 400 || alphaRes.status === 422 || alphaRes.status === 429) {
-      return { valid: true, error: null, method: "command_code_alpha" };
+    if (generateRes.status === 400 || generateRes.status === 422 || generateRes.status === 429) {
+      return { valid: true, error: null, method: "command_code_generate" };
     }
 
-    if (alphaRes.status >= 500) {
-      return { valid: false, error: `Provider unavailable (${alphaRes.status})` };
+    if (generateRes.status >= 500) {
+      return { valid: false, error: `Provider unavailable (${generateRes.status})` };
     }
-  } catch (error: any) {
+  } catch (error: unknown) {
     return toValidationErrorResult(error);
   }
 

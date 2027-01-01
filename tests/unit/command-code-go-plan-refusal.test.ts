@@ -1,7 +1,7 @@
-// The Command Code $1 Go plan is refused on both endpoints, each with its own wording. The
-// refusal is about the plan, so a second attempt on the CLI endpoint cannot change it: the
-// executor and the key test stop at the first one and say why. Other plans, other 403s and
-// 404 keep the second attempt.
+// The Command Code $1 Go plan is refused on the provider endpoint, in several wordings. This
+// fork serves Go plan keys through the CLI endpoint (/v1/generate), so the executor and the key
+// test fall back to it on any 403 or 404. When the CLI endpoint refuses the plan too, the key
+// test names the plan instead of reporting an invalid key.
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -73,7 +73,7 @@ function stubEndpoints(
   globalThis.fetch = async (url) => {
     const { pathname } = new URL(String(url));
     paths.push(pathname);
-    return pathname === "/alpha/generate" ? second() : first();
+    return pathname === "/v1/generate" ? second() : first();
   };
   return paths;
 }
@@ -113,27 +113,23 @@ async function chat() {
 }
 
 for (const [name, message] of GO_PLAN_REFUSALS) {
-  test(`chat stops at the first Go plan refusal (${name}) and keeps its text`, async () => {
-    const paths = stubEndpoints(() => refusal(message), cliAnswer);
-    const response = await chat();
-    assert.deepEqual(paths, ["/provider/v1/chat/completions"]);
-    assert.equal(response.status, 403);
-    const body = await response.text();
-    assert.ok(body.includes(message), body);
-    assert.equal(isPlanHarnessRefusal(body), true);
+  test(`chat falls back to the CLI endpoint on a Go plan refusal (${name})`, async () => {
+    assert.equal(isPlanHarnessRefusal(message), true);
     assert.equal(
-      classifyProviderError(403, body, "command-code"),
+      classifyProviderError(403, message, "command-code"),
       PROVIDER_ERROR_TYPES.PROJECT_ROUTE_ERROR
     );
+    const paths = stubEndpoints(() => refusal(message), cliAnswer);
+    const response = await chat();
+    assert.deepEqual(paths, ["/provider/v1/chat/completions", "/v1/generate"]);
+    assert.equal(response.status, 200);
   });
 
-  test(`key test stops at the first Go plan refusal (${name}) and names the plan`, async () => {
+  test(`key test falls back to the CLI endpoint on a Go plan refusal (${name})`, async () => {
     const paths = stubEndpoints(() => refusal(message), cliAnswer);
     const result = await validateCommandCodeProvider({ apiKey: "cc_test_key" });
-    assert.deepEqual(paths, ["/provider/v1/chat/completions"]);
-    assert.equal(result.valid, false);
-    assert.match(String(result.error), /Command Code \$1 Go plan/);
-    assert.match(String(result.error), /plan with API access/);
+    assert.deepEqual(paths, ["/provider/v1/chat/completions", "/v1/generate"]);
+    assert.equal(result.valid, true);
   });
 }
 
@@ -143,12 +139,12 @@ for (const [name, message] of OTHER_REFUSALS) {
 
     const chatPaths = stubEndpoints(() => refusal(message), cliAnswer);
     assert.equal((await chat()).status, 200);
-    assert.deepEqual(chatPaths, ["/provider/v1/chat/completions", "/alpha/generate"]);
+    assert.deepEqual(chatPaths, ["/provider/v1/chat/completions", "/v1/generate"]);
 
     const keyPaths = stubEndpoints(() => refusal(message), cliAnswer);
     const result = await validateCommandCodeProvider({ apiKey: "cc_test_key" });
     assert.equal(result.valid, true);
-    assert.deepEqual(keyPaths, ["/provider/v1/chat/completions", "/alpha/generate"]);
+    assert.deepEqual(keyPaths, ["/provider/v1/chat/completions", "/v1/generate"]);
   });
 }
 
@@ -161,17 +157,17 @@ test("a 403 body over the size cap is not read and keeps the second attempt", as
     });
   const paths = stubEndpoints(overCap, cliAnswer);
   assert.equal((await chat()).status, 200);
-  assert.deepEqual(paths, ["/provider/v1/chat/completions", "/alpha/generate"]);
+  assert.deepEqual(paths, ["/provider/v1/chat/completions", "/v1/generate"]);
 
   const keyPaths = stubEndpoints(overCap, cliAnswer);
   assert.equal((await validateCommandCodeProvider({ apiKey: "cc_test_key" })).valid, true);
-  assert.deepEqual(keyPaths, ["/provider/v1/chat/completions", "/alpha/generate"]);
+  assert.deepEqual(keyPaths, ["/provider/v1/chat/completions", "/v1/generate"]);
 });
 
 test("a 403 body that never ends does not hold the chat", { timeout: 30_000 }, async (t) => {
   const paths = stubEndpoints(await stalledRefusal(t), cliAnswer);
   assert.equal((await chat()).status, 200);
-  assert.deepEqual(paths, ["/provider/v1/chat/completions", "/alpha/generate"]);
+  assert.deepEqual(paths, ["/provider/v1/chat/completions", "/v1/generate"]);
 });
 
 test("a 403 body that never ends does not hold the key test", { timeout: 30_000 }, async (t) => {
@@ -181,13 +177,13 @@ test("a 403 body that never ends does not hold the key test", { timeout: 30_000 
     valid: false,
     error: "Invalid API key",
   });
-  assert.deepEqual(paths, ["/provider/v1/chat/completions", "/alpha/generate"]);
+  assert.deepEqual(paths, ["/provider/v1/chat/completions", "/v1/generate"]);
 });
 
 test("a 404 keeps the second attempt even when its text names the Go plan", async () => {
   const paths = stubEndpoints(() => new Response(NO_API_ACCESS, { status: 404 }), cliAnswer);
   assert.equal((await chat()).status, 200);
-  assert.deepEqual(paths, ["/provider/v1/chat/completions", "/alpha/generate"]);
+  assert.deepEqual(paths, ["/provider/v1/chat/completions", "/v1/generate"]);
 });
 
 test("key test names the Go plan when only the CLI endpoint refuses it", async () => {

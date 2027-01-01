@@ -43,6 +43,8 @@ import {
 import { providerAllowsOptionalApiKey } from "@/shared/constants/providers";
 import { shouldUseApiKeyConnectionTest } from "./webSessionTestDispatch";
 import { testCodexAppServerConnection, makeDiagnosis } from "./codexAppServerHealth";
+import { testAgyAcpConnection } from "./agyAcpHealth";
+import { testCommandCodeAcpConnection } from "./commandCodeAcpHealth";
 import { persistConnectionTestHealth } from "./connectionTestHealth";
 import { runQueuedConnectionTest } from "./connectionTestQueue";
 import { lockModelIfPerModelQuota } from "@omniroute/open-sse/services/accountFallback.ts";
@@ -1275,7 +1277,7 @@ async function runConnectionTest(
   const startTime = Date.now();
   const runtime = await getProviderRuntimeStatus(connection, options);
 
-  // Codex app-server connections carry no validatable OpenAI token (the codex
+  // the assistant app-server connections carry no validatable the provider token (the codex
   // app-server process self-manages its own OAuth). Probe the app-server's
   // /readyz liveness endpoint instead of the meaningless token check — otherwise
   // every sweep reports a false "Token invalid or revoked" 401 and cools the
@@ -1289,52 +1291,73 @@ async function runConnectionTest(
       refreshed: false,
       diagnosis: (runtime as any).diagnosis,
     };
-  } else if (provider === "rosebud") {
-    result = await testRosebudAccount(connectionId, async (id) => {
-      const account = await readRosebudAccount(id);
-      rosebudMetadata = { rosebudAccount: account, rosebudLastChecked: new Date().toISOString() };
-      return account;
-    });
-  } else if (appServerResult) {
-    result = await runWithProxyContext(proxyInfo?.proxy || null, () =>
-      Promise.resolve(appServerResult)
-    );
-  } else if (shouldUseApiKeyConnectionTest(connection.authType, provider)) {
-    const enrichedConnection = validationModelId
-      ? {
-          ...connection,
-          providerSpecificData: {
-            ...((connection.providerSpecificData as any) || {}),
-            validationModelId,
-          },
-        }
-      : connection;
-    // A stored Kimi probe holds the account's wire slot. A proxy fast-fail would release the slot
-    // while the send is still in flight, so a user request could share the account with it.
-    const validate = () =>
-      runWithProxyContext(
-        proxyInfo?.proxy || null,
-        () => testApiKeyConnection(enrichedConnection, options.allowLocalSpawn ?? true),
-        kimiProbeState ? { noFastFail: true } : undefined
-      );
-    result = kimiProbeState
-      ? await withStoredConnectionValidationGuard(
-          {
-            id: connectionId,
-            provider,
-            maxConcurrent:
-              typeof connection.maxConcurrent === "number" ? connection.maxConcurrent : null,
-          },
-          async () => kimiProbeState((await getProviderConnectionById(connectionId)) ?? null),
-          validate
-        ).catch((error: unknown) =>
-          activateAfterDeferredProbe(error, connectionId, options, persist)
-        )
-      : await validate();
   } else {
-    result = await runWithProxyContext(proxyInfo?.proxy || null, () =>
-      testOAuthConnection(connection)
-    );
+    // An ACP connection carries no token of ours to validate (the agy CLI owns
+    // its sign-in), so the OAuth test below would refresh and probe Google on
+    // an identity the transport exists to keep out of OmniRoute. Ask the CLI
+    // instead. The probe spawns a local process, so it obeys the same spawn
+    // gate as the API-key path (S-01): a remote caller cannot make the host run
+    // the CLI.
+    // Deliberately outside runWithProxyContext: the probe is a local CLI
+    // process, and the connection's proxy belongs to OmniRoute's own egress —
+    // the CLI has its own.
+    const acpResult =
+      (await testAgyAcpConnection(connection, {
+        allowLocalSpawn: options.allowLocalSpawn ?? true,
+      })) ??
+      (await testCommandCodeAcpConnection(connection, {
+        allowLocalSpawn: options.allowLocalSpawn ?? true,
+      }));
+
+    if (acpResult) {
+      result = acpResult;
+    } else if (provider === "rosebud") {
+      result = await testRosebudAccount(connectionId, async (id) => {
+        const account = await readRosebudAccount(id);
+        rosebudMetadata = { rosebudAccount: account, rosebudLastChecked: new Date().toISOString() };
+        return account;
+      });
+    } else if (appServerResult) {
+      result = await runWithProxyContext(proxyInfo?.proxy || null, () =>
+        Promise.resolve(appServerResult)
+      );
+    } else if (shouldUseApiKeyConnectionTest(connection.authType, provider)) {
+      const enrichedConnection = validationModelId
+        ? {
+            ...connection,
+            providerSpecificData: {
+              ...((connection.providerSpecificData as any) || {}),
+              validationModelId,
+            },
+          }
+        : connection;
+      // A stored Kimi probe holds the account's wire slot. A proxy fast-fail would release the slot
+      // while the send is still in flight, so a user request could share the account with it.
+      const validate = () =>
+        runWithProxyContext(
+          proxyInfo?.proxy || null,
+          () => testApiKeyConnection(enrichedConnection, options.allowLocalSpawn ?? true),
+          kimiProbeState ? { noFastFail: true } : undefined
+        );
+      result = kimiProbeState
+        ? await withStoredConnectionValidationGuard(
+            {
+              id: connectionId,
+              provider,
+              maxConcurrent:
+                typeof connection.maxConcurrent === "number" ? connection.maxConcurrent : null,
+            },
+            async () => kimiProbeState((await getProviderConnectionById(connectionId)) ?? null),
+            validate
+          ).catch((error: unknown) =>
+            activateAfterDeferredProbe(error, connectionId, options, persist)
+          )
+        : await validate();
+    } else {
+      result = await runWithProxyContext(proxyInfo?.proxy || null, () =>
+        testOAuthConnection(connection)
+      );
+    }
   }
 
   // Every runtime path converges here before any health-state write, diagnosis,

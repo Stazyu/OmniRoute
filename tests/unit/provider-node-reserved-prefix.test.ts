@@ -299,24 +299,25 @@ test("shared set size includes live REGISTRY and retired Designer + Felo + Qwen 
   // RUNTIME_RETIRED_PROVIDER_IDS keeps that one prefix reserved (598 → 599) so
   // stale pins fail closed instead of falling back to a combo or a custom node.
   // Mistral Vibe (#21601) registers id "mistral-vibe" and alias "mvibe" (+2: 599 → 601).
+  // The ACP provider reserves one additional ID shared with its alias (601 → 602).
   // #21021 retires tencent-aistudio-web (its chat endpoint answers HTTP 405; see
   // docs/reference/REMOVED_PROVIDERS.md): its id "tencent-aistudio-web" and alias "tasw"
-  // leave the REGISTRY walk (601 → 599), and both join RUNTIME_RETIRED_PROVIDER_IDS as
-  // tombstones (599 → 601), as the logfare and qwen-web retirements did, so a stale pin
+  // leave the REGISTRY walk (602 → 600), and both join RUNTIME_RETIRED_PROVIDER_IDS as
+  // tombstones (600 → 602), as the logfare and qwen-web retirements did, so a stale pin
   // fails closed instead of reaching a homonymous combo or a custom node.
-  // google-ai-ultra-hermes (alias gau) adds two reserved prefixes (+2: 601 → 603).
+  // google-ai-ultra-hermes (alias gau) adds two reserved prefixes (+2: 602 → 604).
   // #23000 retires tinycms-web the same way: its id "tinycms-web" and alias "tcw" leave
-  // the REGISTRY walk (603 → 601) and join RUNTIME_RETIRED_PROVIDER_IDS as tombstones
-  // (601 → 603), so the count stays and a stale pin still fails closed.
-  // LunaRoute (#19800) reserves its ID and the distinct alias "lr" (603 → 605).
-  // Telnyx reserves its ID, which is also its alias (605 → 606).
-  // fastrun registers id == alias "fastrun" (+1: 606 → 607).
+  // the REGISTRY walk (604 → 602) and join RUNTIME_RETIRED_PROVIDER_IDS as tombstones
+  // (602 → 604), so the count stays and a stale pin still fails closed.
+  // LunaRoute (#19800) reserves its ID and the distinct alias "lr" (604 → 606).
+  // Telnyx reserves its ID, which is also its alias (606 → 607).
+  // fastrun registers id == alias "fastrun" (+1: 607 → 608).
   // megabrain is retired at its operator's request: its id "megabrain" and alias "mb"
-  // leave the REGISTRY walk (607 → 605) and join RUNTIME_RETIRED_PROVIDER_IDS as
-  // tombstones (605 → 607), so the count stays and a stale pin still fails closed.
+  // leave the REGISTRY walk (608 → 606) and join RUNTIME_RETIRED_PROVIDER_IDS as
+  // tombstones (606 → 608), so the count stays and a stale pin still fails closed.
   // renderhour is retired at its operator's request. It served media only, so it was never in
-  // the REGISTRY walk: its tombstone adds one prefix (607 → 608).
-  // Moondream registers id == alias (608 → 609).
+  // the REGISTRY walk: its tombstone adds one prefix (608 → 609).
+  // Moondream registers id == alias (609 → 610).
   // Clarifai, Lambda AI, Galadriel, CrofAI, PlayHT and the duplicate gitlawb-gmi entry are
   // retired: their ids and aliases are tombstones in RUNTIME_RETIRED_PROVIDER_IDS. Only
   // "clarifai" and "playht" were not reserved before (609 → 611).
@@ -329,13 +330,15 @@ test("shared set size includes live REGISTRY and retired Designer + Felo + Qwen 
   // id == alias; Voight reserves its id and the alias "vgt" (623 → 633).
   // DropRouter uses the same provider ID and alias (633 → 634).
   // RouterPlus registers id == alias "routerplus" (634 → 635).
-  assert.equal(RESERVED_PREFIX_COUNT, 635);
+  // Fork: the ACP provider reserves id "agy-acp" (635 → 636).
+  assert.equal(RESERVED_PREFIX_COUNT, 636);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("routerplus"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("droprouter"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("flatkey"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("popnow"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("sparkray"), true);
   assert.equal(isReservedProviderPrefix("SparkRay"), false);
+  assert.equal(RESERVED_PROVIDER_PREFIXES.has("agy-acp"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("renderhour"), true);
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("ainestra"), true);
   for (const id of [
@@ -411,7 +414,7 @@ test("shared set size includes live REGISTRY and retired Designer + Felo + Qwen 
   ]) {
     assert.equal(RESERVED_PROVIDER_PREFIXES.has(id), true, id);
   }
-  for (const id of ["gizmo", "kiosapi", "plugsky", "septor"]) {
+  for (const id of ["gizmo", "kiosapi", "plugsky", "septor", "agy-acp"]) {
     assert.equal(RESERVED_PROVIDER_PREFIXES.has(id), true, id);
   }
   assert.equal(RESERVED_PROVIDER_PREFIXES.has("atlascloud"), true);

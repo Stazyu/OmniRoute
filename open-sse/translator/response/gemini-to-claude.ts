@@ -1,3 +1,4 @@
+import { agyClaudeUsage, readAgyPromptUsage } from "../../utils/agyPromptUsage.ts";
 import { extractXmlInvokeBlocks } from "../helpers/xmlToolCalls.ts";
 import { register } from "../registry.ts";
 import { FORMATS } from "../formats.ts";
@@ -439,8 +440,11 @@ export function geminiToClaudeResponse(chunk, state) {
   emitGroundingWebSearch(candidate, state, results);
 
   // ── Usage metadata ─────────────────────────────────────────────
+  const agyUsage = readAgyPromptUsage(chunk);
   const usageMeta = response.usageMetadata || chunk.usageMetadata;
-  if (usageMeta && typeof usageMeta === "object") {
+  if (agyUsage) {
+    state.usage = agyUsage;
+  } else if (usageMeta && typeof usageMeta === "object") {
     const previousUsage = state.usage;
     const previousRawInput =
       (previousUsage?.input_tokens ?? 0) + (previousUsage?.cache_read_input_tokens ?? 0);
@@ -542,7 +546,7 @@ export function geminiToClaudeResponse(chunk, state) {
     results.push({
       type: "message_delta",
       delta: { stop_reason: stopReason, stop_sequence: null },
-      usage: toClaudeClientUsage(state.usage),
+      usage: agyUsage ? agyClaudeUsage(agyUsage, true) : toClaudeClientUsage(state.usage),
     });
     results.push({ type: "message_stop" });
     state.claudeFinishEmitted = true;

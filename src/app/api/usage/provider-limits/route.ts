@@ -9,6 +9,7 @@ import {
   attachConnectionSpeedStats,
   getCachedConnectionSpeedStats,
 } from "@/lib/usage/connectionSpeedStats";
+import { AUTHZ_HEADER_PEER_LOCALITY } from "@/server/authz/headers";
 
 /**
  * GET /api/usage/provider-limits
@@ -35,9 +36,12 @@ export async function GET() {
  * POST /api/usage/provider-limits
  * Manually refresh all supported Provider Limits entries.
  */
-export async function POST() {
+export async function POST(request: Request) {
   try {
-    const result = await syncAllProviderLimits({ source: "manual" });
+    const result = await syncAllProviderLimits({
+      source: "manual",
+      allowAgyCli: request.headers.get(AUTHZ_HEADER_PEER_LOCALITY) === "loopback",
+    });
     const caches = attachConnectionSpeedStats(await getSanitizedCachedProviderLimitsMap());
     return NextResponse.json({
       ...result,

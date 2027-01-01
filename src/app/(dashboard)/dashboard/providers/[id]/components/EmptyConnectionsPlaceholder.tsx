@@ -167,7 +167,7 @@ function EmptyConnectionsActions({
               {providerText(t, "importGrokAuth", "Import auth")}
             </Button>
           )}
-          {providerId === "agy" && onOpenImportAgy && (
+          {(providerId === "agy" || providerId === "agy-acp") && onOpenImportAgy && (
             <Button
               variant="secondary"
               icon="upload_file"

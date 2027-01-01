@@ -70,6 +70,7 @@ export async function POST(request) {
       tunnelId,
       connectorName,
       zdrEnabled,
+      transport,
       accountId,
     } = validation.data;
 
@@ -101,6 +102,7 @@ export async function POST(request) {
     if (tunnelId) providerSpecificData.tunnelId = tunnelId;
     if (connectorName) providerSpecificData.connectorName = connectorName;
     if (zdrEnabled === true) providerSpecificData.zdrEnabled = true;
+    if (transport) providerSpecificData.transport = transport;
     if (accountId) providerSpecificData.accountId = accountId;
 
     if (isOpenAICompatibleProvider(provider) || isAnthropicCompatibleProvider(provider)) {

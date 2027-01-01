@@ -97,7 +97,7 @@ test("test 6: CATALOG_SIBLING_IDS includes API compatibility siblings and never 
   const keys = [...uncommented.matchAll(/^\s*(?:"([^"]+)"|([A-Za-z_][\w-]*))\s*:/gm)]
     .map((match) => match[1] ?? match[2])
     .sort();
-  assert.deepEqual(keys, ["agy", "antigravity", "kimi", "moonshot"]);
+  assert.deepEqual(keys, ["agy", "agy-acp", "antigravity", "kimi", "moonshot"]);
   assert.doesNotMatch(literal, /["']xai["']|["']xai-oauth["']|["']xao["']/);
 });
 
