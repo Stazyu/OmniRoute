@@ -97,7 +97,8 @@ jobs:
     name: Vitest
     if: github.repository != 'cheaper-inference/OmniRoute'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Mirror upstream test-vitest (#22863): both suites together outgrew 15m.
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
