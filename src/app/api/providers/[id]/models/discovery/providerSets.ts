@@ -169,6 +169,9 @@ export const NAMED_OPENAI_STYLE_PROVIDERS = new Set([
   // (401 without a valid key) returning single-group and multi-group `<route_slug>/<model>`
   // IDs; the registry seed stays as the offline fallback.
   "ainestra",
+  // RouterPlus — GET https://api.routerplus.com/v1/models is key-gated and lists
+  // every catalog id the key can call; the registry seed stays as the offline fallback.
+  "routerplus",
 ]);
 
 export function isNamedOpenAIStyleProvider(provider: string): boolean {

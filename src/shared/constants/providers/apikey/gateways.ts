@@ -2022,6 +2022,22 @@ export const APIKEY_PROVIDERS_GATEWAYS = {
       apiKeyUrl: "https://open.scenepond.ai/keys",
     },
   },
+  routerplus: {
+    id: "routerplus",
+    serviceKinds: ["llm"],
+    alias: "routerplus",
+    name: "RouterPlus",
+    icon: "router",
+    color: "#4F46E5",
+    textIcon: "RP",
+    passthroughModels: true,
+    website: "https://app.routerplus.com",
+    apiKeyUrl: "https://app.routerplus.com/console/keys",
+    authHint:
+      "Create a RouterPlus virtual key (tm_vk_...) at https://app.routerplus.com/console/keys, then paste it here as a Bearer token. OpenAI-compatible endpoint at https://api.routerplus.com/v1.",
+    apiHint:
+      "Use a prepaid RouterPlus key on the OpenAI-compatible API at https://api.routerplus.com/v1 and address models by their catalog id, e.g. routerplus/claude-haiku-4-5 or routerplus/deepseek/deepseek-v4-flash.",
+  },
   // Sidehop (https://sidehop.com) — open-weight and uncensored models. OpenAI-compatible /v1;
   // /v1/models is public, so models are discovered live.
   sidehop: {

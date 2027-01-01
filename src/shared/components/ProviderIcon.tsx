@@ -188,6 +188,7 @@ const KNOWN_SVGS = new Set([
   "replicate",
   "requesty",
   "roocode",
+  "routerplus",
   "runcrate",
   "runway",
   "sambanova",

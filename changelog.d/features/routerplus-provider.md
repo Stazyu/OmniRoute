@@ -1,0 +1,1 @@
+- **feat(providers):** add RouterPlus (`https://api.routerplus.com/v1`) as an OpenAI-compatible API-key gateway provider, with live model discovery from its key-gated `/v1/models` catalog and a small offline seed of its published chat models

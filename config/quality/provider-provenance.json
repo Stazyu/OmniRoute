@@ -2447,6 +2447,14 @@
       "sourceUrl": "https://upapi.io/apis/search/web-search",
       "checkedAt": "2026-12-25",
       "checkedExcerpt": "Search the web and get structured results (titles, URLs, snippets)."
+    },
+    {
+      "providerId": "routerplus",
+      "addedOn": "2027-01-01",
+      "discoveredVia": "contributor-pr",
+      "sourceUrl": "https://app.routerplus.com/docs/overview",
+      "checkedAt": "2027-01-01",
+      "checkedExcerpt": "One API key and one prepaid balance give you models from many providers, over an OpenAI-compatible API and an Anthropic-compatible API."
     }
   ],
   "contributorPending": [
@@ -16758,6 +16766,98 @@
           "source": "official-doc",
           "sourceUrl": "https://nodehelix.io/pricing.json",
           "checkedAt": "2026-12-19"
+        }
+      ],
+      "historicalGaps": []
+    },
+    "routerplus": {
+      "evidence": [
+        {
+          "fact": {
+            "scope": "provider",
+            "field": "baseUrl"
+          },
+          "source": "official-doc",
+          "sourceUrl": "https://app.routerplus.com/docs/api-chat-completions",
+          "checkedAt": "2027-01-01"
+        },
+        {
+          "fact": {
+            "scope": "provider",
+            "field": "modelsUrl"
+          },
+          "source": "official-doc",
+          "sourceUrl": "https://app.routerplus.com/docs/api-models",
+          "checkedAt": "2027-01-01"
+        },
+        {
+          "fact": {
+            "scope": "provider",
+            "field": "authType"
+          },
+          "source": "official-doc",
+          "sourceUrl": "https://app.routerplus.com/docs/authentication",
+          "checkedAt": "2027-01-01"
+        },
+        {
+          "fact": {
+            "scope": "model",
+            "modelId": "claude-haiku-4-5",
+            "field": "id"
+          },
+          "source": "listing-api",
+          "sourceUrl": "https://app.routerplus.com/api/models.json",
+          "checkedAt": "2027-01-01"
+        },
+        {
+          "fact": {
+            "scope": "model",
+            "modelId": "claude-sonnet-5",
+            "field": "id"
+          },
+          "source": "listing-api",
+          "sourceUrl": "https://app.routerplus.com/api/models.json",
+          "checkedAt": "2027-01-01"
+        },
+        {
+          "fact": {
+            "scope": "model",
+            "modelId": "gpt-4o-mini",
+            "field": "id"
+          },
+          "source": "listing-api",
+          "sourceUrl": "https://app.routerplus.com/api/models.json",
+          "checkedAt": "2027-01-01"
+        },
+        {
+          "fact": {
+            "scope": "model",
+            "modelId": "deepseek/deepseek-v4-flash",
+            "field": "id"
+          },
+          "source": "listing-api",
+          "sourceUrl": "https://app.routerplus.com/api/models.json",
+          "checkedAt": "2027-01-01"
+        },
+        {
+          "fact": {
+            "scope": "model",
+            "modelId": "z-ai/glm-5.2",
+            "field": "id"
+          },
+          "source": "listing-api",
+          "sourceUrl": "https://app.routerplus.com/api/models.json",
+          "checkedAt": "2027-01-01"
+        },
+        {
+          "fact": {
+            "scope": "model",
+            "modelId": "moonshotai/kimi-k2.6",
+            "field": "id"
+          },
+          "source": "listing-api",
+          "sourceUrl": "https://app.routerplus.com/api/models.json",
+          "checkedAt": "2027-01-01"
         }
       ],
       "historicalGaps": []
