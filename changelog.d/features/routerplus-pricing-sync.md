@@ -1,0 +1,1 @@
+- **feat(api):** sync RouterPlus prices from its public catalog (`https://app.routerplus.com/api/models.json`) alongside LiteLLM by default; each model stores the cheapest priced provider RouterPlus routes to, while `reported_cost` rows (billed per image/second/request) stay unpriced

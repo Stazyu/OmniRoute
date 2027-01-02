@@ -1465,7 +1465,7 @@ Automatic model pricing data synchronization from external sources.
 | ----------------------- | ------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `PRICING_SYNC_ENABLED`  | `false`       | `src/lib/pricingSync.ts` | Opt-in periodic pricing sync.                                                                                                                                  |
 | `PRICING_SYNC_INTERVAL` | `86400` (24h) | `src/lib/pricingSync.ts` | Sync interval in seconds. Values above 2147483 are clamped to the longest timer Node can arm, so the sync runs about every 24.9 days (2592000 is not monthly). |
-| `PRICING_SYNC_SOURCES`  | `litellm`     | `src/lib/pricingSync.ts` | Comma-separated data sources.                                                                                                                                  |
+| `PRICING_SYNC_SOURCES`  | `litellm,routerplus` | `src/lib/pricingSync.ts` | Comma-separated data sources.                                                                                                                                  |
 
 ---
 

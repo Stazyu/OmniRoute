@@ -146,18 +146,34 @@ test("syncPricingFromSources persists data and updates sync status", async () =>
 });
 
 test("startPeriodicSync, stopPeriodicSync, and initPricingSync manage the timer lifecycle", async () => {
-  globalThis.fetch = async () =>
-    new Response(JSON.stringify(buildLiteLLMFixture()), {
-      status: 200,
-      headers: { "content-type": "application/json" },
-    });
+  // startPeriodicSync/initPricingSync run the default sources, RouterPlus included.
+  globalThis.fetch = async (url: string | URL | Request) =>
+    new Response(
+      JSON.stringify(
+        String(url).includes("routerplus.com")
+          ? {
+              models: [
+                {
+                  id: "routerplus/decider-2b",
+                  pricing_usd_per_million: { prompt: "0", completion: "0" },
+                },
+              ],
+            }
+          : buildLiteLLMFixture()
+      ),
+      {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      }
+    );
 
   pricingSync.startPeriodicSync(25);
   await new Promise((resolve) => setTimeout(resolve, 10));
 
   let status = pricingSync.getSyncStatus();
   assert.equal(status.intervalMs, 25);
-  assert.equal(status.lastSyncModelCount, 4);
+  // 4 LiteLLM rows (openai, cx, anthropic, cc) + 1 RouterPlus row.
+  assert.equal(status.lastSyncModelCount, 5);
 
   pricingSync.stopPeriodicSync();
 
@@ -167,6 +183,6 @@ test("startPeriodicSync, stopPeriodicSync, and initPricingSync manage the timer 
 
   status = pricingSync.getSyncStatus();
   assert.equal(status.enabled, true);
-  assert.equal(status.lastSyncModelCount, 4);
+  assert.equal(status.lastSyncModelCount, 5);
   pricingSync.stopPeriodicSync();
 });

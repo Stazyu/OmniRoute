@@ -27,11 +27,24 @@ function liteLLMModels(count: number) {
 }
 
 function fetchReturns(raw: Record<string, unknown>) {
-  globalThis.fetch = async () =>
-    new Response(JSON.stringify(raw), {
+  // The default run also refreshes the RouterPlus catalog; answer it with a valid
+  // one-model list so these LiteLLM truncation-guard tests stay about LiteLLM.
+  globalThis.fetch = async (url: string | URL | Request) => {
+    const body = String(url).includes("routerplus.com")
+      ? {
+          models: [
+            {
+              id: "routerplus/decider-2b",
+              pricing_usd_per_million: { prompt: "0", completion: "0" },
+            },
+          ],
+        }
+      : raw;
+    return new Response(JSON.stringify(body), {
       status: 200,
       headers: { "content-type": "application/json" },
     });
+  };
 }
 
 // The provider map also stores each openai model under a second provider id, so count one.
@@ -79,7 +92,8 @@ test("an empty fetched map is rejected and the stored prices stay", async () => 
 
 test("an empty fetched map is rejected on a first sync too", async () => {
   fetchReturns({});
-  const result = await pricingSync.syncPricingFromSources({});
+  // Explicit source: the default run also refreshes the RouterPlus catalog.
+  const result = await pricingSync.syncPricingFromSources({ sources: ["litellm"] });
 
   assert.equal(result.success, false);
   assert.equal(storedModelCount(), 0);
