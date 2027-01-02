@@ -1777,29 +1777,6 @@
       "stream": "https://cheapllm.shop/v1/chat/completions"
     }
   },
-  "chenzk": {
-    "format": "openai",
-    "headers": {
-      "apiKey": {
-        "Accept": "text/event-stream",
-        "Authorization": "Bearer <TOK>",
-        "Content-Type": "application/json"
-      },
-      "nonStream": {
-        "Authorization": "Bearer <TOK>",
-        "Content-Type": "application/json"
-      },
-      "oauth": {
-        "Accept": "text/event-stream",
-        "Authorization": "Bearer <TOK>",
-        "Content-Type": "application/json"
-      }
-    },
-    "url": {
-      "nonStream": "https://chenzk.top/v1/chat/completions",
-      "stream": "https://chenzk.top/v1/chat/completions"
-    }
-  },
   "cherryin": {
     "format": "openai",
     "headers": {
@@ -5881,29 +5858,6 @@
       "stream": "https://api.literouter.com/v1/chat/completions"
     }
   },
-  "llamagate": {
-    "format": "openai",
-    "headers": {
-      "apiKey": {
-        "Accept": "text/event-stream",
-        "Authorization": "Bearer <TOK>",
-        "Content-Type": "application/json"
-      },
-      "nonStream": {
-        "Authorization": "Bearer <TOK>",
-        "Content-Type": "application/json"
-      },
-      "oauth": {
-        "Accept": "text/event-stream",
-        "Authorization": "Bearer <TOK>",
-        "Content-Type": "application/json"
-      }
-    },
-    "url": {
-      "nonStream": "https://llamagate.ai/v1/chat/completions",
-      "stream": "https://llamagate.ai/v1/chat/completions"
-    }
-  },
   "llm-kiwi": {
     "format": "openai",
     "headers": {
@@ -6667,29 +6621,6 @@
     "url": {
       "nonStream": "https://api.umodelverse.ai/v1/chat/completions",
       "stream": "https://api.umodelverse.ai/v1/chat/completions"
-    }
-  },
-  "monsterapi": {
-    "format": "openai",
-    "headers": {
-      "apiKey": {
-        "Accept": "text/event-stream",
-        "Authorization": "Bearer <TOK>",
-        "Content-Type": "application/json"
-      },
-      "nonStream": {
-        "Authorization": "Bearer <TOK>",
-        "Content-Type": "application/json"
-      },
-      "oauth": {
-        "Accept": "text/event-stream",
-        "Authorization": "Bearer <TOK>",
-        "Content-Type": "application/json"
-      }
-    },
-    "url": {
-      "nonStream": "https://api.monsterapi.ai/v1/chat/completions",
-      "stream": "https://api.monsterapi.ai/v1/chat/completions"
     }
   },
   "moondream": {
@@ -10531,7 +10462,7 @@
     }
   },
   "xai": {
-    "format": "openai",
+    "format": "openai-responses",
     "headers": {
       "apiKey": {
         "Accept": "text/event-stream",
@@ -10549,12 +10480,12 @@
       }
     },
     "url": {
-      "nonStream": "https://api.x.ai/v1/chat/completions",
-      "stream": "https://api.x.ai/v1/chat/completions"
+      "nonStream": "https://api.x.ai/v1/responses",
+      "stream": "https://api.x.ai/v1/responses"
     }
   },
   "xai-oauth": {
-    "format": "openai",
+    "format": "openai-responses",
     "headers": {
       "apiKey": {
         "Accept": "text/event-stream",
@@ -10572,8 +10503,8 @@
       }
     },
     "url": {
-      "nonStream": "https://api.x.ai/v1/chat/completions",
-      "stream": "https://api.x.ai/v1/chat/completions"
+      "nonStream": "https://api.x.ai/v1/responses",
+      "stream": "https://api.x.ai/v1/responses"
     }
   },
   "xiaomi-mimo": {

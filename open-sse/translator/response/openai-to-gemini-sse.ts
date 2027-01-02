@@ -35,6 +35,7 @@ import {
   RETAINED_BUDGET_EXCEEDED_MESSAGE,
 } from "../../utils/streamRetainedBudget.ts";
 import { getReadableReasoningValue } from "../../utils/reasoningFields.ts";
+import { refusalText } from "../../utils/refusalText.ts";
 import { resolveStreamErrorFrameStatus } from "../../utils/streamErrorFormat.ts";
 import { geminiCallReference } from "../helpers/geminiToolCallIds.ts";
 import {
@@ -64,6 +65,7 @@ interface OpenAIToolCallDelta {
 
 interface OpenAIChoiceDelta {
   content?: string | null;
+  refusal?: string | null;
   reasoning_content?: string | null;
   role?: string;
   tool_calls?: OpenAIToolCallDelta[];
@@ -190,6 +192,12 @@ interface GeminiStreamChunk {
   modelVersion?: string;
 }
 
+/** The refusal of an OpenAI message as Gemini text parts: none, or one. */
+export function refusalParts(value: unknown): Array<{ text: string }> {
+  const text = refusalText(value);
+  return text ? [{ text }] : [];
+}
+
 /**
  * Build a Gemini-shape chunk from a single OpenAI delta event.
  *
@@ -257,6 +265,8 @@ function choiceToGeminiCandidate(
   if (delta.content) {
     parts.push({ text: String(delta.content) });
   }
+  const refusal = refusalText(delta);
+  if (refusal) parts.push({ text: refusal });
 
   // Buffer arguments per choice, but charge every fragment to the same stream budget.
   let accum = state?.toolCallsByChoice?.get(index);
@@ -435,6 +445,7 @@ interface OpenAIToolCall {
 
 interface OpenAIMessage {
   content?: string | null;
+  refusal?: string | null;
   reasoning_content?: string | null;
   role?: string;
   tool_calls?: OpenAIToolCall[];
@@ -476,9 +487,11 @@ function openAIMessageToGeminiParts(message: OpenAIMessage): {
   // Text content — only emit a text part when there is actual text, so a
   // pure tool-call response isn't padded with an empty-string part.
   const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
-  if (message.content || toolCalls.length === 0) {
+  const refusal = refusalText(message);
+  if (message.content || (toolCalls.length === 0 && !refusal)) {
     parts.push({ text: String(message.content ?? "") });
   }
+  if (refusal) parts.push({ text: refusal });
   // Tool calls → functionCall parts (arguments JSON string → object).
   let malformedCall = false;
   for (const tc of toolCalls) {

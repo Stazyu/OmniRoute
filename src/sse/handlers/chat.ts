@@ -985,7 +985,8 @@ async function handleAdmittedChat(
       if ("rejection" in passed) return passed.rejection;
       body = passed.body;
     } else {
-      const deltaInput = continuationInput(body.input) ?? [];
+      // An empty string adds no new message to the stored history.
+      const deltaInput = continuationInput(body.input || []) ?? [];
       body = { ...body, input: withStoredHistory(deltaInput, stored) };
       delete (body as { previous_response_id?: unknown }).previous_response_id;
       // resume flag for the attempt store in handleChatCore (inherited downstream via body).
@@ -2125,7 +2126,12 @@ async function handleSingleModelChat(
     ? await refuseUnisolatedChatProbe(provider)
     : null;
   if (probeRefusal) return probeRefusal;
-  const budgetRejection = rejectIfMeteredBudgetExceeded(apiKeyInfo?.id, provider, modelStr);
+  const budgetRejection = rejectIfMeteredBudgetExceeded(
+    apiKeyInfo?.id,
+    provider,
+    modelStr,
+    request
+  );
   if (budgetRejection) return budgetRejection;
   const bypassProviderQuotaPolicy = hasProviderQuotaBypassScope(apiKeyInfo?.scopes);
   const forcedConnectionId =

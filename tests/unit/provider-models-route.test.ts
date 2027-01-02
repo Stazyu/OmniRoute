@@ -723,7 +723,11 @@ test("provider models route returns the updated local catalog for GitHub Copilot
   assert.equal(body.source, "local_catalog");
   assert.ok(body.models.some((model) => model.id === "gpt-6-astra"));
   assert.ok(body.models.some((model) => model.id === "gpt-5.6-sol"));
-  assert.ok(body.models.some((model) => model.id === "claude-opus-5"));
+  assert.ok(body.models.some((model) => model.id === "claude-sonnet-5"));
+  assert.equal(
+    body.models.some((model) => model.id === "claude-opus-5"),
+    false
+  );
   assert.equal(
     body.models.some((model) => model.id === "gpt-5.1"),
     false
@@ -781,8 +785,8 @@ test("provider models route merges Upstage chat and embedding catalogs", async (
   assert.equal(response.status, 200);
   assert.equal(body.provider, "upstage");
   assert.equal(body.source, "local_catalog");
-  assert.ok(modelIds.includes("solar-pro3"));
-  assert.ok(modelIds.includes("solar-mini"));
+  assert.ok(modelIds.includes("solar-pro-4"));
+  assert.ok(modelIds.includes("solar-mini-4-5"));
   assert.ok(modelIds.includes("embedding-query"));
   assert.ok(modelIds.includes("embedding-passage"));
   assert.equal(modelIds.includes("document-parse"), false);
