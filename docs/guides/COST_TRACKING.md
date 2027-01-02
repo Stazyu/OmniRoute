@@ -70,10 +70,10 @@ jobs run at the same time. `GET /api/pricing?includeSources=1` returns
 **LiteLLM sync** is opt-in, disabled by default. Its environment variables
 (see [`.env.example`](../../.env.example)) are:
 
-| Env var                 | Default              | Purpose                                                                                    |
-| ----------------------- | -------------------- | ------------------------------------------------------------------------------------------ |
-| `PRICING_SYNC_ENABLED`  | `false`              | Enable background LiteLLM pricing sync.                                                    |
-| `PRICING_SYNC_INTERVAL` | `86400`              | Sync interval in seconds (daily).                                                          |
+| Env var                 | Default              | Purpose                                                                                     |
+| ----------------------- | -------------------- | ------------------------------------------------------------------------------------------- |
+| `PRICING_SYNC_ENABLED`  | `false`              | Enable background LiteLLM pricing sync.                                                     |
+| `PRICING_SYNC_INTERVAL` | `86400`              | Sync interval in seconds (daily).                                                           |
 | `PRICING_SYNC_SOURCES`  | `litellm,routerplus` | Source selection for this sync only; `litellm`, `freetheai` and `routerplus` are supported. |
 
 **RouterPlus sync** is part of the same default run (`litellm,routerplus`): its public
