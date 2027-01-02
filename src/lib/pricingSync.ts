@@ -1,8 +1,8 @@
 /**
  * pricingSync.ts — External pricing sync engine.
  *
- * Fetches pricing data from external sources (LiteLLM) and stores it
- * in a separate namespace (`pricing_synced`) so user overrides are
+ * Fetches pricing data from external sources (LiteLLM, FreeTheAi, RouterPlus) and
+ * stores it in a separate namespace (`pricing_synced`) so user overrides are
  * never touched.
  *
  * Resolution order: user overrides > synced external > hardcoded defaults
@@ -91,7 +91,7 @@ interface SyncResult {
 
 // ─── Configuration ───────────────────────────────────────
 
-const SUPPORTED_SOURCES = ["litellm", "freetheai"] as const;
+const SUPPORTED_SOURCES = ["litellm", "freetheai", "routerplus"] as const;
 type SupportedSource = (typeof SUPPORTED_SOURCES)[number];
 
 const parsedInterval = parseInt(process.env.PRICING_SYNC_INTERVAL || "86400", 10);
@@ -100,7 +100,7 @@ const SYNC_INTERVAL_MS =
   Number.isFinite(parsedInterval) && parsedInterval > 0
     ? Math.min(parsedInterval * 1000, MAX_TIMER_TIMEOUT_MS)
     : 86400 * 1000;
-const SYNC_SOURCES = (process.env.PRICING_SYNC_SOURCES || "litellm")
+const SYNC_SOURCES = (process.env.PRICING_SYNC_SOURCES || "litellm,routerplus")
   .split(",")
   .map((s) => s.trim())
   .filter((s): s is SupportedSource => SUPPORTED_SOURCES.includes(s as SupportedSource));
@@ -286,6 +286,127 @@ export function transformFreeTheAiPrices(raw: unknown): PricingByProvider {
   return { [FREETHEAI_PRICING_PROVIDER]: models };
 }
 
+// ─── RouterPlus ──────────────────────────────────────────
+
+// Keyless public catalog; USD per 1M tokens, the same unit OmniRoute stores.
+// RouterPlus routes each model to its cheapest deployment by default (input plus
+// output per million), so the cheapest priced provider is the rate a request pays
+// unless it names another provider. Billed responses carry usage.cost either way.
+const ROUTERPLUS_PRICING_URL = "https://app.routerplus.com/api/models.json";
+
+const routerPlusCatalogSchema = z.object({
+  models: z.array(z.unknown()),
+});
+
+// Prices are decimal strings (up to six fractional digits); a number is tolerated too.
+function routerPlusAmount(value: unknown): number | undefined {
+  if (typeof value !== "string" && typeof value !== "number") return undefined;
+  if (typeof value === "string" && value.trim() === "") return undefined;
+  const amount = Number(value);
+  return Number.isFinite(amount) && amount >= 0 ? amount : undefined;
+}
+
+function asPricingRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+/** One provider's or model's USD per 1M token price; undefined when unusable. */
+function readRouterPlusPrice(value: unknown): PricingEntry | undefined {
+  const price = asPricingRecord(value);
+  if (!price) return undefined;
+  const input = routerPlusAmount(price.prompt);
+  const output = routerPlusAmount(price.completion);
+  if (input === undefined || output === undefined) return undefined;
+  const cached = routerPlusAmount(price.cached_prompt);
+  // An absent cache_write defaults to the prompt price (OmniRoute does the same),
+  // so only a declared rate, including an explicit 0, is stored.
+  const cacheCreation = routerPlusAmount(price.cache_write);
+  return {
+    input,
+    output,
+    ...(cached !== undefined ? { cached } : {}),
+    ...(cacheCreation !== undefined ? { cache_creation: cacheCreation } : {}),
+  };
+}
+
+function readRouterPlusProviderPrices(model: Record<string, unknown>): PricingEntry[] {
+  if (!Array.isArray(model.providers)) return [];
+  const prices: PricingEntry[] = [];
+  for (const raw of model.providers) {
+    const provider = asPricingRecord(raw);
+    if (!provider || provider.enabled === false) continue;
+    const price = readRouterPlusPrice(provider.pricing_usd_per_million);
+    if (price) prices.push(price);
+  }
+  return prices;
+}
+
+/** RouterPlus's default routing tries the lowest input plus output price first. */
+function cheapestRouterPlusPrice(prices: PricingEntry[]): PricingEntry | undefined {
+  let cheapest: PricingEntry | undefined;
+  for (const price of prices) {
+    if (!cheapest || price.input + price.output < cheapest.input + cheapest.output) {
+      cheapest = price;
+    }
+  }
+  return cheapest;
+}
+
+// Synced rows are keyed by the registry alias, the same bucket the pricing page's
+// own rows use, so a user price always wins in every read path.
+const ROUTERPLUS_PRICING_PROVIDER = PROVIDER_ID_TO_ALIAS.routerplus;
+
+/**
+ * Validate the RouterPlus catalog and map it to `routerplus/<model id>` rows.
+ * `reported_cost` rows bill per image, per second or per request and carry their
+ * real prices in `price_card`; their token fields are micro-dollar units, not a
+ * per-token price, so they stay unpriced instead of being stored as free. A model
+ * whose catalog price is a declared 0/0 (RouterPlus's own decision models) is free.
+ * Discounts do not change the list price, so the list price is stored.
+ */
+export function transformRouterPlusPrices(raw: unknown): PricingByProvider {
+  const parsed = routerPlusCatalogSchema.safeParse(raw);
+  if (!parsed.success) {
+    throw new Error("RouterPlus returned an unexpected price list shape");
+  }
+  const models: PricingModels = {};
+  for (const row of parsed.data.models) {
+    const model = asPricingRecord(row);
+    const id = typeof model?.id === "string" ? model.id.trim() : "";
+    if (!model || !id) continue;
+    if (model.billing === "reported_cost") continue;
+    const price =
+      cheapestRouterPlusPrice(readRouterPlusProviderPrices(model)) ??
+      readRouterPlusPrice(model.pricing_usd_per_million);
+    if (!price) continue;
+    models[id] = price;
+  }
+  if (Object.keys(models).length === 0) {
+    throw new Error("RouterPlus returned no valid prices");
+  }
+  return { [ROUTERPLUS_PRICING_PROVIDER]: models };
+}
+
+/**
+ * Fetch the RouterPlus public model catalog.
+ */
+export async function fetchRouterPlusPrices(): Promise<unknown> {
+  const response = await fetch(ROUTERPLUS_PRICING_URL, {
+    signal: AbortSignal.timeout(30000),
+  });
+  if (!response.ok) {
+    throw new Error(`RouterPlus fetch failed [${response.status}]: ${response.statusText}`);
+  }
+  const text = await response.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Error(`RouterPlus returned invalid JSON (${text.slice(0, 100)}...)`);
+  }
+}
+
 // ─── DB: Synced pricing namespace ────────────────────────
 //
 // Persistence lives behind SyncedPricingRepository. The functions below stay
@@ -328,6 +449,18 @@ export function getSyncedPricing(): PricingByProvider {
   return synced;
 }
 
+/** Buckets written by direct catalog sources; every other bucket belongs to LiteLLM. */
+const DIRECT_SOURCE_BUCKETS: Partial<Record<SupportedSource, string>> = {
+  freetheai: FREETHEAI_PRICING_PROVIDER,
+  routerplus: ROUTERPLUS_PRICING_PROVIDER,
+};
+
+function directBucketsOf(sources: SupportedSource[]): string[] {
+  return sources
+    .map((source) => DIRECT_SOURCE_BUCKETS[source])
+    .filter((bucket): bucket is string => Boolean(bucket));
+}
+
 /** The `pricing_synced` rows as stored: no alias remap, so each model is present once. */
 function readStoredPricingRows(): PricingByProvider {
   return legacy.list() as PricingByProvider;
@@ -339,10 +472,20 @@ function countPricingModels(map: PricingByProvider): number {
 
 /** Stored rows a run with these sources replaces; carried-over rows are not at risk. */
 function countReplacedStoredRows(stored: PricingByProvider, sources: SupportedSource[]): number {
-  const ftaCount = Object.keys(stored[FREETHEAI_PRICING_PROVIDER] ?? {}).length;
   const total = countPricingModels(stored);
-  if (sources.includes("litellm") && sources.includes("freetheai")) return total;
-  return sources.includes("freetheai") ? ftaCount : total - ftaCount;
+  const directBuckets = Object.values(DIRECT_SOURCE_BUCKETS).filter((bucket): bucket is string =>
+    Boolean(bucket)
+  );
+  const directTotal = directBuckets.reduce(
+    (sum, bucket) => sum + Object.keys(stored[bucket] ?? {}).length,
+    0
+  );
+  const refreshedDirect = directBucketsOf(sources).reduce(
+    (sum, bucket) => sum + Object.keys(stored[bucket] ?? {}).length,
+    0
+  );
+  // LiteLLM owns every bucket that is not a direct catalog source.
+  return sources.includes("litellm") ? total - directTotal + refreshedDirect : refreshedDirect;
 }
 
 /**
@@ -404,8 +547,8 @@ function writePersistedSyncStatus(lastSync: string, modelCount: number): void {
 
 /**
  * saveSyncedPricing() is a full replace, so rows this run did not refresh must be carried
- * over: a freetheai-only run keeps every stored row, a run without freetheai keeps the
- * stored `fta` bucket. A run with litellm still drops providers LiteLLM removed.
+ * over: a direct-source-only run keeps every stored row, a run without that source keeps
+ * its stored bucket. A run with litellm still drops providers LiteLLM removed.
  */
 function carryOverUnrefreshedRows(
   fetched: PricingByProvider,
@@ -413,13 +556,20 @@ function carryOverUnrefreshedRows(
 ): PricingByProvider {
   const stored = readStoredPricingRows();
   if (!sources.includes("litellm")) return { ...stored, ...fetched };
-  const storedFta = stored[FREETHEAI_PRICING_PROVIDER];
-  if (sources.includes("freetheai") || !storedFta) return fetched;
-  return { [FREETHEAI_PRICING_PROVIDER]: storedFta, ...fetched };
+  const carried: PricingByProvider = {};
+  for (const [source, bucket] of Object.entries(DIRECT_SOURCE_BUCKETS) as [
+    SupportedSource,
+    string,
+  ][]) {
+    const rows = stored[bucket];
+    if (rows && !sources.includes(source)) carried[bucket] = rows;
+  }
+  return { ...carried, ...fetched };
 }
 
 async function fetchAndTransformSource(source: SupportedSource): Promise<PricingByProvider> {
   if (source === "freetheai") return transformFreeTheAiPrices(await fetchFreeTheAiPrices());
+  if (source === "routerplus") return transformRouterPlusPrices(await fetchRouterPlusPrices());
   return transformToOmniRoute(await fetchLiteLLMPricing());
 }
 

@@ -67,7 +67,7 @@ export const pricingRowsQuerySchema = z.object({
   limit: z.coerce.number().int().min(1).optional().catch(undefined),
 });
 
-export const pricingSyncSourceSchema = z.enum(["litellm", "freetheai"]);
+export const pricingSyncSourceSchema = z.enum(["litellm", "freetheai", "routerplus"]);
 
 export const pricingSyncRequestSchema = z
   .object({

@@ -1161,7 +1161,9 @@ export const syncPricingInput = z.object({
   sources: z
     .array(z.string())
     .optional()
-    .describe("External pricing sources to sync from (default: ['litellm']; also 'freetheai')"),
+    .describe(
+      "External pricing sources to sync from (default: ['litellm', 'routerplus']; also 'freetheai')"
+    ),
   dryRun: z
     .boolean()
     .optional()
@@ -1183,7 +1185,7 @@ export const syncPricingTool: McpToolDefinition<typeof syncPricingInput, typeof 
   {
     name: "omniroute_sync_pricing",
     description:
-      "Syncs pricing data from external sources (LiteLLM, FreeTheAi) into OmniRoute. Synced pricing fills gaps not covered by hardcoded defaults without overwriting user-set prices. Use dryRun=true to preview.",
+      "Syncs pricing data from external sources (LiteLLM, FreeTheAi, RouterPlus) into OmniRoute. Synced pricing fills gaps not covered by hardcoded defaults without overwriting user-set prices. Use dryRun=true to preview.",
     inputSchema: syncPricingInput,
     outputSchema: syncPricingOutput,
     scopes: ["pricing:write"],
